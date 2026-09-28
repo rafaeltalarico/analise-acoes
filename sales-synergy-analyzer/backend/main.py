@@ -691,7 +691,7 @@ _LOG_FILE  = "/app/logs/interactions.log"
 _USERS_FILE = "/app/logs/users.txt"
 
 
-def _log(chat_id: int, action: str):
+def _log(chat_id: int, action: str, user=None):
     try:
         os.makedirs(_LOG_DIR, exist_ok=True)
         now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
@@ -704,8 +704,13 @@ def _log(chat_id: int, action: str):
             with open(_USERS_FILE, "a") as f:
                 f.write(f"{chat_id}\n")
         tag = "NOVO" if is_new else "----"
+        first_name = (getattr(user, "first_name", "") or "").strip()
+        username = (getattr(user, "username", "") or "").strip()
+        name_str = first_name
+        if username:
+            name_str += f" (@{username})"
         with open(_LOG_FILE, "a") as f:
-            f.write(f"{now} | {tag} | {chat_id} | {action}\n")
+            f.write(f"{now} | {tag} | {chat_id} | {name_str} | {action}\n")
     except Exception:
         pass
 
@@ -782,7 +787,7 @@ async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "/start")
+    _log(update.effective_chat.id, "/start", update.effective_user)
     await _show_main_menu(update, context)
 
 
@@ -794,7 +799,7 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "menu_principal")
+    _log(update.effective_chat.id, "menu_principal", update.effective_user)
     await _show_main_menu(update, context)
 
 
@@ -844,7 +849,7 @@ async def _build_movers_text(mover_type: str) -> str:
 
 
 async def cb_get_sectors(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "buscar_setor")
+    _log(update.effective_chat.id, "buscar_setor", update.effective_user)
     await update.callback_query.answer()
     keyboard = []
     row = []
@@ -933,7 +938,7 @@ async def cb_get_sector_stocks(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "maiores_altas")
+    _log(update.effective_chat.id, "maiores_altas", update.effective_user)
     await update.callback_query.answer("Buscando maiores altas...")
     try:
         text, markup = await _build_movers_keyboard("gainers")
@@ -946,7 +951,7 @@ async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "maiores_baixas")
+    _log(update.effective_chat.id, "maiores_baixas", update.effective_user)
     await update.callback_query.answer("Buscando maiores baixas...")
     try:
         text, markup = await _build_movers_keyboard("losers")
@@ -959,7 +964,7 @@ async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "resumo_dia")
+    _log(update.effective_chat.id, "resumo_dia", update.effective_user)
     await update.callback_query.answer("Buscando resumo...")
     try:
         subject, body = await asyncio.to_thread(_fetch_gurufocus_body)
@@ -1097,7 +1102,7 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles clicks on stock buttons from gainers/losers/sector lists."""
     ticker = update.callback_query.data.split(":", 1)[1]
     await update.callback_query.answer(f"Analisando {ticker}...")
-    _log(update.effective_chat.id, f"analisar_acao:{ticker}")
+    _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
     wait_msg = await update.callback_query.message.reply_text(
         f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
     )
@@ -1115,7 +1120,7 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data["awaiting_ticker"] = False
-    _log(update.effective_chat.id, f"analisar_acao:{ticker}")
+    _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
     wait_msg = await update.message.reply_text(
         f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
     )
