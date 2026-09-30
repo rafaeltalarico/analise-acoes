@@ -11,3 +11,10 @@ C:\Users\Jessica Pio\projetos\analise-acoes\sales-synergy-analyzer> .\venv\Scrip
 (venv) PS C:\Users\Jessica Pio\projetos\analise-acoes\sales-synergy-analyzer\backend> uvicorn main:app --reload --port 8000
 OU
 (venv) PS C:\Users\Jessica Pio\projetos\analise-acoes\sales-synergy-analyzer\backend> python -m uvicorn main:app --reload --port 8000
+
+n8n local: 
+- terminal power shell:
+C:\Users\Jessica Pio\projetos\analise-acoes> $env:N8N_WEBHOOK_URL="https://persuader-freedom-theorize.ngrok-free.dev"; n8n start
+
+- ngrok: abrir o ngrok digitando "ngrok" no menu iniciar
+ngrok http 5678
