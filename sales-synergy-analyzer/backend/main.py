@@ -837,10 +837,14 @@ def _db_get_payments(chat_id: int) -> list[dict]:
         return []
 
 
-def _check_access(chat_id: int) -> tuple[bool, str]:
-    """Returns (allowed, status). Status: 'trial:N', 'active', 'expired'."""
+def _check_access(chat_id: int, tg_user=None) -> tuple[bool, str]:
+    """Returns (allowed, status). Status: 'trial:N', 'active', 'expired'.
+    Auto-registers the user if not in the DB yet (trial starts on first interaction)."""
     user = _db_get_user(chat_id)
     if not user:
+        first_name = (getattr(tg_user, "first_name", "") or "").strip()
+        username = (getattr(tg_user, "username", "") or "").strip()
+        _db_register_user(chat_id, first_name, username)
         return True, "trial:7"
     now = datetime.now(timezone.utc)
     trial_exp = datetime.fromisoformat(user["trial_expires"])
@@ -961,7 +965,7 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1015,7 +1019,7 @@ async def _build_movers_text(mover_type: str) -> str:
 
 
 async def cb_get_sectors(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1108,7 +1112,7 @@ async def cb_get_sector_stocks(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1125,7 +1129,7 @@ async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1142,7 +1146,7 @@ async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1283,7 +1287,7 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
 async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles clicks on stock buttons from gainers/losers/sector lists."""
     ticker = update.callback_query.data.split(":", 1)[1]
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1296,7 +1300,7 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    allowed, _ = _check_access(update.effective_chat.id)
+    allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
     if not allowed:
         await _send_access_denied(update)
         return
