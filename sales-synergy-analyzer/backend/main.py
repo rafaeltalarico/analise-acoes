@@ -738,6 +738,16 @@ def _db_init():
             subscription_expires TEXT
         )
     """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS pagamentos (
+            id              INTEGER PRIMARY KEY AUTOINCREMENT,
+            chat_id         INTEGER NOT NULL,
+            valor           REAL    NOT NULL,
+            data_pagamento  TEXT    NOT NULL,
+            dias            INTEGER NOT NULL,
+            observacao      TEXT    DEFAULT ''
+        )
+    """)
     con.commit()
     con.close()
 
@@ -794,6 +804,32 @@ def _db_list_users() -> list[dict]:
         con.row_factory = sqlite3.Row
         rows = con.execute(
             "SELECT * FROM subscriptions ORDER BY first_seen"
+        ).fetchall()
+        con.close()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def _db_record_payment(chat_id: int, valor: float, dias: int, observacao: str = ""):
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.execute(
+            "INSERT INTO pagamentos (chat_id, valor, data_pagamento, dias, observacao) VALUES (?, ?, ?, ?, ?)",
+            (chat_id, valor, datetime.now(timezone.utc).isoformat(), dias, observacao)
+        )
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+
+def _db_get_payments(chat_id: int) -> list[dict]:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT * FROM pagamentos WHERE chat_id=? ORDER BY data_pagamento", (chat_id,)
         ).fetchall()
         con.close()
         return [dict(r) for r in rows]
@@ -1283,19 +1319,20 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_liberar(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin: /liberar <chat_id> [dias=30]  — ativa/renova assinatura de um usuário."""
+    """Admin: /liberar <chat_id> [dias=30] [valor=9.90] — ativa/renova assinatura."""
     owner_id = os.getenv("OWNER_CHAT_ID", "")
     if not owner_id or str(update.effective_chat.id) != owner_id:
         return
     args = context.args or []
     if not args:
-        await update.message.reply_text("Uso: /liberar <chat_id> [dias=30]")
+        await update.message.reply_text("Uso: /liberar <chat_id> [dias=30] [valor=9.90]")
         return
     try:
         target_id = int(args[0])
         days = int(args[1]) if len(args) > 1 else 30
+        valor = float(args[2].replace(",", ".")) if len(args) > 2 else float(_MONTHLY_PRICE.replace(",", "."))
     except ValueError:
-        await update.message.reply_text("❌ Valores inválidos. Uso: /liberar <chat_id> [dias]")
+        await update.message.reply_text("❌ Valores inválidos. Uso: /liberar <chat_id> [dias] [valor]")
         return
     user = _db_get_user(target_id)
     if not user:
@@ -1306,9 +1343,11 @@ async def cmd_liberar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     base = datetime.fromisoformat(current_sub) if current_sub and datetime.fromisoformat(current_sub) > now else now
     expires = base + timedelta(days=days)
     _db_set_subscription(target_id, expires)
+    _db_record_payment(target_id, valor, days)
     name = user.get("first_name") or str(target_id)
     await update.message.reply_text(
-        f"✅ Acesso de <b>{name}</b> ({target_id}) liberado até <b>{expires.strftime('%d/%m/%Y')}</b>.",
+        f"✅ Acesso de <b>{name}</b> ({target_id}) liberado até <b>{expires.strftime('%d/%m/%Y')}</b>.\n"
+        f"💰 Pagamento registrado: R$ {valor:.2f} ({days} dias)",
         parse_mode=ParseMode.HTML,
     )
     try:
@@ -1443,10 +1482,18 @@ async def cmd_relatorio(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if counts.get(key):
                 detail_lines.append(f"  {_ACTION_LABEL[key]}: {counts[key]}")
 
+        pagamentos = _db_get_payments(chat_id)
+        total_pago = sum(p["valor"] for p in pagamentos)
+        pag_line = ""
+        if pagamentos:
+            ultimo = datetime.fromisoformat(pagamentos[-1]["data_pagamento"]).strftime("%d/%m/%Y")
+            pag_line = f"\n  💰 {len(pagamentos)}x pag. — R$ {total_pago:.2f} total — último: {ultimo}"
+
         block = (
             f"\n─────────────────\n"
             f"<b>{name_str}</b>\n"
-            f"  {status}\n"
+            f"  {status}"
+            f"{pag_line}\n"
             f"  Total de interações: {total}"
         )
         if detail_lines:
