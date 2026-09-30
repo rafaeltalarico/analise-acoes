@@ -3,10 +3,11 @@ import email as email_lib
 import imaplib
 import os
 import re
+import sqlite3
 import time
 import httpx
 from contextlib import asynccontextmanager
-from datetime import datetime, timezone, time as dt_time
+from datetime import datetime, timedelta, timezone, time as dt_time
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request
@@ -686,9 +687,14 @@ _tg_app: Optional[Application] = None
 _MAIN_MENU_TEXT = "🤖 <b>Bem-vindo ao Radar de Ativos</b>\n\nEscolha uma opção:"
 _MAX_MSG = 4096
 
-_LOG_DIR   = "/app/logs"
-_LOG_FILE  = "/app/logs/interactions.log"
+_LOG_DIR    = "/app/logs"
+_LOG_FILE   = "/app/logs/interactions.log"
 _USERS_FILE = "/app/logs/users.txt"
+_DB_FILE    = "/app/logs/users.db"
+
+_TRIAL_DAYS   = 7
+_PIX_KEY      = os.getenv("PIX_KEY", "61694478000115")
+_MONTHLY_PRICE = os.getenv("MONTHLY_PRICE", "9,90")
 
 
 def _log(chat_id: int, action: str, user=None):
@@ -713,6 +719,120 @@ def _log(chat_id: int, action: str, user=None):
             f.write(f"{now} | {tag} | {chat_id} | {name_str} | {action}\n")
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------------
+# SQLite — subscription control
+# ---------------------------------------------------------------------------
+
+def _db_init():
+    os.makedirs(_LOG_DIR, exist_ok=True)
+    con = sqlite3.connect(_DB_FILE)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS subscriptions (
+            chat_id             INTEGER PRIMARY KEY,
+            first_name          TEXT    DEFAULT '',
+            username            TEXT    DEFAULT '',
+            first_seen          TEXT    NOT NULL,
+            trial_expires       TEXT    NOT NULL,
+            subscription_expires TEXT
+        )
+    """)
+    con.commit()
+    con.close()
+
+
+def _db_get_user(chat_id: int) -> Optional[dict]:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.row_factory = sqlite3.Row
+        row = con.execute(
+            "SELECT * FROM subscriptions WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        con.close()
+        return dict(row) if row else None
+    except Exception:
+        return None
+
+
+def _db_register_user(chat_id: int, first_name: str, username: str):
+    now = datetime.now(timezone.utc)
+    trial_expires = now + timedelta(days=_TRIAL_DAYS)
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.execute("""
+            INSERT OR IGNORE INTO subscriptions
+                (chat_id, first_name, username, first_seen, trial_expires)
+            VALUES (?, ?, ?, ?, ?)
+        """, (chat_id, first_name, username, now.isoformat(), trial_expires.isoformat()))
+        con.execute("""
+            UPDATE subscriptions SET first_name=?, username=?
+            WHERE chat_id=?
+        """, (first_name, username, chat_id))
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+
+def _db_set_subscription(chat_id: int, expires: datetime):
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.execute(
+            "UPDATE subscriptions SET subscription_expires=? WHERE chat_id=?",
+            (expires.isoformat(), chat_id)
+        )
+        con.commit()
+        con.close()
+    except Exception:
+        pass
+
+
+def _db_list_users() -> list[dict]:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.row_factory = sqlite3.Row
+        rows = con.execute(
+            "SELECT * FROM subscriptions ORDER BY first_seen"
+        ).fetchall()
+        con.close()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def _check_access(chat_id: int) -> tuple[bool, str]:
+    """Returns (allowed, status). Status: 'trial:N', 'active', 'expired'."""
+    user = _db_get_user(chat_id)
+    if not user:
+        return True, "trial:7"
+    now = datetime.now(timezone.utc)
+    trial_exp = datetime.fromisoformat(user["trial_expires"])
+    if now <= trial_exp:
+        days_left = max(1, (trial_exp - now).days + 1)
+        return True, f"trial:{days_left}"
+    sub_exp_str = user.get("subscription_expires")
+    if sub_exp_str:
+        sub_exp = datetime.fromisoformat(sub_exp_str)
+        if now <= sub_exp:
+            return True, "active"
+    return False, "expired"
+
+
+async def _send_access_denied(update: Update):
+    text = (
+        "🔒 <b>Seu período de teste de 7 dias encerrou.</b>\n\n"
+        "Para continuar usando o bot, assine o plano mensal:\n\n"
+        f"💰 <b>R$ {_MONTHLY_PRICE}/mês</b> via Pix\n"
+        f"Chave: <code>{_PIX_KEY}</code>\n\n"
+        "Após o pagamento, envie o comprovante diretamente neste chat "
+        "e libero seu acesso em até 2 horas."
+    )
+    if update.callback_query:
+        await update.callback_query.answer("Acesso expirado")
+        await update.callback_query.edit_message_text(text, parse_mode=ParseMode.HTML)
+    else:
+        await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
 def _stats_text() -> str:
@@ -787,7 +907,13 @@ async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    _log(update.effective_chat.id, "/start", update.effective_user)
+    u = update.effective_user
+    _db_register_user(
+        update.effective_chat.id,
+        (getattr(u, "first_name", "") or "").strip(),
+        (getattr(u, "username", "") or "").strip(),
+    )
+    _log(update.effective_chat.id, "/start", u)
     await _show_main_menu(update, context)
 
 
@@ -799,6 +925,10 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     _log(update.effective_chat.id, "menu_principal", update.effective_user)
     await _show_main_menu(update, context)
 
@@ -849,6 +979,10 @@ async def _build_movers_text(mover_type: str) -> str:
 
 
 async def cb_get_sectors(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     _log(update.effective_chat.id, "buscar_setor", update.effective_user)
     await update.callback_query.answer()
     keyboard = []
@@ -938,6 +1072,10 @@ async def cb_get_sector_stocks(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     _log(update.effective_chat.id, "maiores_altas", update.effective_user)
     await update.callback_query.answer("Buscando maiores altas...")
     try:
@@ -951,6 +1089,10 @@ async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     _log(update.effective_chat.id, "maiores_baixas", update.effective_user)
     await update.callback_query.answer("Buscando maiores baixas...")
     try:
@@ -964,6 +1106,10 @@ async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     _log(update.effective_chat.id, "resumo_dia", update.effective_user)
     await update.callback_query.answer("Buscando resumo...")
     try:
@@ -1101,6 +1247,10 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
 async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles clicks on stock buttons from gainers/losers/sector lists."""
     ticker = update.callback_query.data.split(":", 1)[1]
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
     await update.callback_query.answer(f"Analisando {ticker}...")
     _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
     wait_msg = await update.callback_query.message.reply_text(
@@ -1110,6 +1260,11 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    allowed, _ = _check_access(update.effective_chat.id)
+    if not allowed:
+        await _send_access_denied(update)
+        return
+
     ticker = update.message.text.strip().upper()
     if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
         await update.message.reply_text(
@@ -1125,6 +1280,82 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
     )
     await _do_analysis(ticker, wait_msg)
+
+
+async def cmd_liberar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: /liberar <chat_id> [dias=30]  — ativa/renova assinatura de um usuário."""
+    owner_id = os.getenv("OWNER_CHAT_ID", "")
+    if not owner_id or str(update.effective_chat.id) != owner_id:
+        return
+    args = context.args or []
+    if not args:
+        await update.message.reply_text("Uso: /liberar <chat_id> [dias=30]")
+        return
+    try:
+        target_id = int(args[0])
+        days = int(args[1]) if len(args) > 1 else 30
+    except ValueError:
+        await update.message.reply_text("❌ Valores inválidos. Uso: /liberar <chat_id> [dias]")
+        return
+    user = _db_get_user(target_id)
+    if not user:
+        await update.message.reply_text(f"❌ Usuário {target_id} não encontrado no banco.")
+        return
+    now = datetime.now(timezone.utc)
+    current_sub = user.get("subscription_expires")
+    base = datetime.fromisoformat(current_sub) if current_sub and datetime.fromisoformat(current_sub) > now else now
+    expires = base + timedelta(days=days)
+    _db_set_subscription(target_id, expires)
+    name = user.get("first_name") or str(target_id)
+    await update.message.reply_text(
+        f"✅ Acesso de <b>{name}</b> ({target_id}) liberado até <b>{expires.strftime('%d/%m/%Y')}</b>.",
+        parse_mode=ParseMode.HTML,
+    )
+    try:
+        await context.bot.send_message(
+            chat_id=target_id,
+            text=(
+                f"✅ <b>Seu acesso foi liberado!</b>\n\n"
+                f"Você tem acesso ao bot até <b>{expires.strftime('%d/%m/%Y')}</b>.\n"
+                f"Obrigado por assinar! 🚀"
+            ),
+            parse_mode=ParseMode.HTML,
+        )
+    except Exception:
+        pass
+
+
+async def cmd_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: /usuarios — lista todos os usuários e seus status."""
+    owner_id = os.getenv("OWNER_CHAT_ID", "")
+    if not owner_id or str(update.effective_chat.id) != owner_id:
+        return
+    users = _db_list_users()
+    if not users:
+        await update.message.reply_text("Nenhum usuário cadastrado ainda.")
+        return
+    now = datetime.now(timezone.utc)
+    lines = ["👥 <b>Usuários cadastrados:</b>\n"]
+    for u in users:
+        chat_id = u["chat_id"]
+        name = u.get("first_name") or ""
+        uname = u.get("username") or ""
+        name_str = name + (f" (@{uname})" if uname else "")
+        trial_exp = datetime.fromisoformat(u["trial_expires"])
+        sub_exp_str = u.get("subscription_expires")
+        if sub_exp_str:
+            sub_exp = datetime.fromisoformat(sub_exp_str)
+            if now <= sub_exp:
+                status = f"✅ assinante até {sub_exp.strftime('%d/%m/%Y')}"
+            else:
+                status = "❌ assinatura expirada"
+        elif now <= trial_exp:
+            days_left = max(1, (trial_exp - now).days + 1)
+            status = f"⏱ trial ({days_left}d restantes)"
+        else:
+            status = "🔒 trial expirado"
+        lines.append(f"<code>{chat_id}</code> {name_str}\n   {status}")
+    await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
 # ---------------------------------------------------------------------------
@@ -1228,11 +1459,14 @@ async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _tg_app
+    _db_init()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if token:
         _tg_app = Application.builder().token(token).updater(None).build()
-        _tg_app.add_handler(CommandHandler("start", cmd_start))
-        _tg_app.add_handler(CommandHandler("stats", cmd_stats))
+        _tg_app.add_handler(CommandHandler("start",    cmd_start))
+        _tg_app.add_handler(CommandHandler("stats",    cmd_stats))
+        _tg_app.add_handler(CommandHandler("liberar",  cmd_liberar))
+        _tg_app.add_handler(CommandHandler("usuarios", cmd_usuarios))
         _tg_app.add_handler(CallbackQueryHandler(cb_send_menu,        pattern="^send_menu$"))
         _tg_app.add_handler(CallbackQueryHandler(cb_ask_ticker,       pattern="^ask_ticker$"))
         _tg_app.add_handler(CallbackQueryHandler(cb_get_gainers,      pattern="^get_gainers$"))
