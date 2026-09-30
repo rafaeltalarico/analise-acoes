@@ -875,6 +875,23 @@ async def _send_access_denied(update: Update):
         await update.message.reply_text(text, parse_mode=ParseMode.HTML)
 
 
+async def _send_welcome(update: Update):
+    text = (
+        "👋 <b>Bem-vindo ao Radar de Ativos!</b>\n\n"
+        "Seu período de teste gratuito de <b>7 dias</b> começou agora.\n\n"
+        "🤖 <b>Bem-vindo ao Radar de Ativos</b>\n\nEscolha uma opção:"
+    )
+    if update.callback_query:
+        await update.callback_query.answer()
+        await update.callback_query.message.reply_text(
+            text, reply_markup=_main_menu_markup(), parse_mode=ParseMode.HTML
+        )
+    else:
+        await update.message.reply_text(
+            text, reply_markup=_main_menu_markup(), parse_mode=ParseMode.HTML
+        )
+
+
 def _stats_text() -> str:
     try:
         os.makedirs(_LOG_DIR, exist_ok=True)
@@ -965,7 +982,11 @@ async def cmd_stats(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1019,7 +1040,11 @@ async def _build_movers_text(mover_type: str) -> str:
 
 
 async def cb_get_sectors(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1112,7 +1137,11 @@ async def cb_get_sector_stocks(update: Update, context: ContextTypes.DEFAULT_TYP
 
 
 async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1129,7 +1158,11 @@ async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1146,7 +1179,11 @@ async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1287,7 +1324,11 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
 async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Handles clicks on stock buttons from gainers/losers/sector lists."""
     ticker = update.callback_query.data.split(":", 1)[1]
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
@@ -1300,7 +1341,11 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    is_new = _db_get_user(update.effective_chat.id) is None
     allowed, _ = _check_access(update.effective_chat.id, update.effective_user)
+    if is_new:
+        await _send_welcome(update)
+        return
     if not allowed:
         await _send_access_denied(update)
         return
