@@ -1350,6 +1350,14 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _send_access_denied(update)
         return
 
+    if not context.user_data.get("awaiting_ticker"):
+        await update.message.reply_text(
+            "⚠️ Comando não reconhecido. Use os botões do menu para navegar.",
+            reply_markup=_back_markup(),
+            parse_mode=ParseMode.HTML,
+        )
+        return
+
     ticker = update.message.text.strip().upper()
     if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
         await update.message.reply_text(
