@@ -1358,6 +1358,113 @@ async def cmd_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text("\n".join(lines), parse_mode=ParseMode.HTML)
 
 
+async def cmd_relatorio(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: /relatorio — resumo de usuários, interações e breakdown por ação."""
+    owner_id = os.getenv("OWNER_CHAT_ID", "")
+    if not owner_id or str(update.effective_chat.id) != owner_id:
+        return
+
+    users = _db_list_users()
+    now = datetime.now(timezone.utc)
+
+    # Parse log file → {chat_id: {action: count}}
+    log_counts: dict[str, dict[str, int]] = {}
+    if os.path.exists(_LOG_FILE):
+        with open(_LOG_FILE) as f:
+            for line in f:
+                parts = [p.strip() for p in line.strip().split("|")]
+                if len(parts) == 5:
+                    cid, action = parts[2], parts[4]
+                elif len(parts) == 4:
+                    cid, action = parts[2], parts[3]
+                else:
+                    continue
+                bucket = log_counts.setdefault(cid, {})
+                # Group analisar_acao:TICKER under one key
+                key = "analisar_acao" if action.startswith("analisar_acao") else action
+                bucket[key] = bucket.get(key, 0) + 1
+
+    _ACTION_LABEL = {
+        "analisar_acao": "📈 Análises",
+        "maiores_altas":  "🔥 Maiores altas",
+        "maiores_baixas": "📉 Maiores baixas",
+        "buscar_setor":   "🏢 Buscar setor",
+        "resumo_dia":     "📰 Resumo do dia",
+        "/start":         "🚀 /start",
+        "menu_principal": "🏠 Menu",
+    }
+
+    # Summary counts
+    ativos = expirados = trials = 0
+    for u in users:
+        trial_exp = datetime.fromisoformat(u["trial_expires"])
+        sub_str = u.get("subscription_expires")
+        if sub_str and datetime.fromisoformat(sub_str) > now:
+            ativos += 1
+        elif now <= trial_exp:
+            trials += 1
+        else:
+            expirados += 1
+
+    header = (
+        "📊 <b>RELATÓRIO</b>\n\n"
+        f"✅ Assinantes ativos: <b>{ativos}</b>\n"
+        f"⏱ Em trial: <b>{trials}</b>\n"
+        f"🔒 Expirados: <b>{expirados}</b>\n"
+        f"👥 Total: <b>{len(users)}</b>"
+    )
+
+    # Per-user blocks
+    blocks = [header]
+    for u in users:
+        chat_id = u["chat_id"]
+        name = u.get("first_name") or ""
+        uname = u.get("username") or ""
+        name_str = name + (f" (@{uname})" if uname else "") or str(chat_id)
+
+        trial_exp = datetime.fromisoformat(u["trial_expires"])
+        sub_str = u.get("subscription_expires")
+        if sub_str:
+            sub_exp = datetime.fromisoformat(sub_str)
+            status = (
+                f"✅ ativo até {sub_exp.strftime('%d/%m/%Y')}"
+                if now <= sub_exp else "❌ assinatura expirada"
+            )
+        elif now <= trial_exp:
+            days_left = max(1, (trial_exp - now).days + 1)
+            status = f"⏱ trial ({days_left}d restantes)"
+        else:
+            status = "🔒 trial expirado"
+
+        counts = log_counts.get(str(chat_id), {})
+        total = sum(counts.values())
+        detail_lines = []
+        for key in ["analisar_acao", "maiores_altas", "maiores_baixas", "resumo_dia", "buscar_setor"]:
+            if counts.get(key):
+                detail_lines.append(f"  {_ACTION_LABEL[key]}: {counts[key]}")
+
+        block = (
+            f"\n─────────────────\n"
+            f"<b>{name_str}</b>\n"
+            f"  {status}\n"
+            f"  Total de interações: {total}"
+        )
+        if detail_lines:
+            block += "\n" + "\n".join(detail_lines)
+        blocks.append(block)
+
+    # Send respecting Telegram's 4096-char limit
+    msg = ""
+    for block in blocks:
+        if len(msg) + len(block) > _MAX_MSG:
+            await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+            msg = block
+        else:
+            msg += block
+    if msg:
+        await update.message.reply_text(msg, parse_mode=ParseMode.HTML)
+
+
 # ---------------------------------------------------------------------------
 # Canal Telegram — postagens agendadas
 # ---------------------------------------------------------------------------
@@ -1465,8 +1572,9 @@ async def lifespan(app: FastAPI):
         _tg_app = Application.builder().token(token).updater(None).build()
         _tg_app.add_handler(CommandHandler("start",    cmd_start))
         _tg_app.add_handler(CommandHandler("stats",    cmd_stats))
-        _tg_app.add_handler(CommandHandler("liberar",  cmd_liberar))
-        _tg_app.add_handler(CommandHandler("usuarios", cmd_usuarios))
+        _tg_app.add_handler(CommandHandler("liberar",   cmd_liberar))
+        _tg_app.add_handler(CommandHandler("usuarios",  cmd_usuarios))
+        _tg_app.add_handler(CommandHandler("relatorio", cmd_relatorio))
         _tg_app.add_handler(CallbackQueryHandler(cb_send_menu,        pattern="^send_menu$"))
         _tg_app.add_handler(CallbackQueryHandler(cb_ask_ticker,       pattern="^ask_ticker$"))
         _tg_app.add_handler(CallbackQueryHandler(cb_get_gainers,      pattern="^get_gainers$"))
