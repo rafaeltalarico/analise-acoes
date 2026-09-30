@@ -1364,6 +1364,33 @@ async def cmd_liberar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         pass
 
 
+async def cmd_ajustar(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Admin: /ajustar <chat_id> <DD/MM/AAAA> — sobrescreve data de expiração sem registrar pagamento."""
+    owner_id = os.getenv("OWNER_CHAT_ID", "")
+    if not owner_id or str(update.effective_chat.id) != owner_id:
+        return
+    args = context.args or []
+    if len(args) < 2:
+        await update.message.reply_text("Uso: /ajustar <chat_id> <DD/MM/AAAA>")
+        return
+    try:
+        target_id = int(args[0])
+        expires = datetime.strptime(args[1], "%d/%m/%Y").replace(tzinfo=timezone.utc)
+    except ValueError:
+        await update.message.reply_text("❌ Data inválida. Use o formato DD/MM/AAAA (ex: 30/10/2026)")
+        return
+    user = _db_get_user(target_id)
+    if not user:
+        await update.message.reply_text(f"❌ Usuário {target_id} não encontrado no banco.")
+        return
+    _db_set_subscription(target_id, expires)
+    name = user.get("first_name") or str(target_id)
+    await update.message.reply_text(
+        f"✅ Data de expiração de <b>{name}</b> ({target_id}) ajustada para <b>{expires.strftime('%d/%m/%Y')}</b>.",
+        parse_mode=ParseMode.HTML,
+    )
+
+
 async def cmd_usuarios(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Admin: /usuarios — lista todos os usuários e seus status."""
     owner_id = os.getenv("OWNER_CHAT_ID", "")
@@ -1620,6 +1647,7 @@ async def lifespan(app: FastAPI):
         _tg_app.add_handler(CommandHandler("start",    cmd_start))
         _tg_app.add_handler(CommandHandler("stats",    cmd_stats))
         _tg_app.add_handler(CommandHandler("liberar",   cmd_liberar))
+        _tg_app.add_handler(CommandHandler("ajustar",   cmd_ajustar))
         _tg_app.add_handler(CommandHandler("usuarios",  cmd_usuarios))
         _tg_app.add_handler(CommandHandler("relatorio", cmd_relatorio))
         _tg_app.add_handler(CallbackQueryHandler(cb_send_menu,        pattern="^send_menu$"))
