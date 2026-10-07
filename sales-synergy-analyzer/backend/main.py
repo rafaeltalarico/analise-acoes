@@ -1335,10 +1335,9 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.callback_query.answer(f"Analisando {ticker}...")
     _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
-    await update.callback_query.edit_message_text(
+    wait_msg = await update.callback_query.message.reply_text(
         f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
     )
-    wait_msg = update.callback_query.message
     await _do_analysis(ticker, wait_msg)
 
 
