@@ -340,7 +340,11 @@ def compute_past_checks(
         oldest = yearly_net_income[-1]
         newest = yearly_net_income[0]
         if oldest and oldest > 0:
-            growth_5y_avg = (newest / oldest) ** (1 / n) - 1
+            try:
+                raw = (newest / oldest) ** (1 / n) - 1
+                growth_5y_avg = safe_float(raw)
+            except (TypeError, ValueError, ZeroDivisionError):
+                growth_5y_avg = None
 
     accelerating_growth = None
     if growth_1y is not None and growth_5y_avg is not None:
