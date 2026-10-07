@@ -1371,19 +1371,24 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     context.user_data["awaiting_ticker"] = False
+    _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
     ask_msg_id = context.user_data.pop("ask_ticker_msg_id", None)
     if ask_msg_id:
         try:
-            await context.bot.delete_message(
+            wait_msg = await context.bot.edit_message_text(
                 chat_id=update.effective_chat.id,
                 message_id=ask_msg_id,
+                text=f"🔍 Analisando <b>{ticker}</b>...",
+                parse_mode=ParseMode.HTML,
             )
         except Exception:
-            pass
-    _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
-    wait_msg = await update.message.reply_text(
-        f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
-    )
+            wait_msg = await update.message.reply_text(
+                f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
+            )
+    else:
+        wait_msg = await update.message.reply_text(
+            f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
+        )
     await _do_analysis(ticker, wait_msg)
 
 
