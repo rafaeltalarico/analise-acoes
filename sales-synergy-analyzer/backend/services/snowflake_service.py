@@ -43,7 +43,11 @@ COMP_VS_EARNINGS_MAX = 0.01
 
 def safe_float(value, multiplier: float = 1.0) -> Optional[float]:
     try:
-        if value is None or (isinstance(value, float) and math.isnan(value)):
+        if value is None:
+            return None
+        if isinstance(value, complex):
+            value = value.real
+        if isinstance(value, float) and math.isnan(value):
             return None
         return round(float(value) * multiplier, 6)
     except (TypeError, ValueError):
@@ -58,8 +62,10 @@ def get_row(df: pd.DataFrame, names: List[str], col_idx: int = 0) -> Optional[fl
             try:
                 val = df.loc[name].iloc[col_idx]
                 if pd.notna(val):
+                    if isinstance(val, complex):
+                        return float(val.real)
                     return float(val)
-            except (IndexError, TypeError):
+            except (IndexError, TypeError, ValueError):
                 continue
     return None
 
