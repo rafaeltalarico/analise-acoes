@@ -1072,6 +1072,7 @@ async def cb_get_sectors(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if row:
         keyboard.append(row)
     keyboard.append([InlineKeyboardButton("🔙 Menu Principal", callback_data="send_menu")])
+    context.user_data["analysis_source"] = "get_sectors"
     await update.callback_query.edit_message_text(
         "🏢 <b>Selecione um setor:</b>",
         reply_markup=InlineKeyboardMarkup(keyboard),
@@ -1136,6 +1137,7 @@ async def cb_get_sector_stocks(update: Update, context: ContextTypes.DEFAULT_TYP
         keyboard.append([InlineKeyboardButton("🔙 Setores", callback_data="get_sectors")])
         keyboard.append([InlineKeyboardButton("🏠 Menu Principal", callback_data="send_menu")])
 
+        context.user_data["analysis_source"] = f"sector:{sector}"
         await update.callback_query.edit_message_text(
             f"🏢 <b>{sector}</b>\n\n<i>Clique em um ativo para analisar:</i>",
             reply_markup=InlineKeyboardMarkup(keyboard),
@@ -1159,6 +1161,7 @@ async def cb_get_gainers(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     _log(update.effective_chat.id, "maiores_altas", update.effective_user)
     await update.callback_query.answer("Buscando maiores altas...")
+    context.user_data["analysis_source"] = "get_gainers"
     try:
         text, markup = await _build_movers_keyboard("gainers")
     except Exception as e:
@@ -1180,6 +1183,7 @@ async def cb_get_losers(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     _log(update.effective_chat.id, "maiores_baixas", update.effective_user)
     await update.callback_query.answer("Buscando maiores baixas...")
+    context.user_data["analysis_source"] = "get_losers"
     try:
         text, markup = await _build_movers_keyboard("losers")
     except Exception as e:
@@ -1254,8 +1258,10 @@ async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
 
-async def _do_analysis(ticker: str, wait_msg) -> None:
+async def _do_analysis(ticker: str, wait_msg, result_markup=None) -> None:
     """Runs the full stock analysis and edits wait_msg with the result."""
+    if result_markup is None:
+        result_markup = _analysis_markup()
     try:
         try:
             peers = await asyncio.wait_for(get_peers(ticker), timeout=STEP_TIMEOUT)
@@ -1283,7 +1289,7 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
                     f"❌ <b>Ticker '{ticker}' não encontrado.</b>\n\n"
                     f"Verifique se o símbolo está correto.\n"
                     f"<i>Exemplos: AAPL, MSFT, KLAC, NVDA</i>",
-                    reply_markup=_analysis_markup(), parse_mode=ParseMode.HTML,
+                    reply_markup=_back_markup(), parse_mode=ParseMode.HTML,
                 )
                 return
 
@@ -1307,7 +1313,7 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
                 f"❌ <b>Não foi possível buscar dados para '{ticker}'.</b>\n\n"
                 f"Verifique o símbolo ou tente novamente.\n"
                 f"<i>Exemplos: AAPL, MSFT, KLAC, NVDA</i>",
-                reply_markup=_analysis_markup(), parse_mode=ParseMode.HTML,
+                reply_markup=_back_markup(), parse_mode=ParseMode.HTML,
             )
             return
 
@@ -1322,7 +1328,7 @@ async def _do_analysis(ticker: str, wait_msg) -> None:
         )
         await wait_msg.edit_text(
             _truncate(text),
-            reply_markup=_analysis_markup(),
+            reply_markup=result_markup,
             parse_mode=ParseMode.HTML,
         )
 
@@ -1346,10 +1352,29 @@ async def cb_analyze_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     await update.callback_query.answer(f"Analisando {ticker}...")
     _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
+    source = context.user_data.get("analysis_source", "")
+    if source == "get_gainers":
+        result_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Maiores Altas", callback_data="get_gainers")],
+            [InlineKeyboardButton("🏠 Menu Principal", callback_data="send_menu")],
+        ])
+    elif source == "get_losers":
+        result_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton("🔙 Maiores Baixas", callback_data="get_losers")],
+            [InlineKeyboardButton("🏠 Menu Principal", callback_data="send_menu")],
+        ])
+    elif source.startswith("sector:"):
+        sector_name = source.split(":", 1)[1]
+        result_markup = InlineKeyboardMarkup([
+            [InlineKeyboardButton(f"🔙 {sector_name}", callback_data=f"sector:{sector_name}")],
+            [InlineKeyboardButton("🏠 Menu Principal", callback_data="send_menu")],
+        ])
+    else:
+        result_markup = _analysis_markup()
     wait_msg = await update.callback_query.message.reply_text(
         f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
     )
-    await _do_analysis(ticker, wait_msg)
+    await _do_analysis(ticker, wait_msg, result_markup=result_markup)
 
 
 async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
