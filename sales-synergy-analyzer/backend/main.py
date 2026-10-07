@@ -1205,7 +1205,10 @@ async def cb_get_summary(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _send_access_denied(update)
         return
     _log(update.effective_chat.id, "resumo_dia", update.effective_user)
-    await update.callback_query.answer("Buscando resumo...")
+    await update.callback_query.answer()
+    await update.callback_query.edit_message_text(
+        "⏳ Buscando resumo do dia...", parse_mode=ParseMode.HTML
+    )
     try:
         subject, body = await asyncio.to_thread(_fetch_gurufocus_body)
         news = _parse_stock_news(body)
