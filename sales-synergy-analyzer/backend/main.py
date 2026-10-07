@@ -951,6 +951,7 @@ def _truncate(text: str, max_len: int = _MAX_MSG) -> str:
 
 
 async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    context.user_data["awaiting_ticker"] = False
     markup = _main_menu_markup()
     if update.callback_query:
         await update.callback_query.answer()
