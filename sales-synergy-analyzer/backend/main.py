@@ -21,6 +21,7 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    Defaults,
     MessageHandler,
     filters,
 )
@@ -1737,7 +1738,13 @@ async def lifespan(app: FastAPI):
     _db_init()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if token:
-        _tg_app = Application.builder().token(token).updater(None).build()
+        _tg_app = (
+            Application.builder()
+            .token(token)
+            .defaults(Defaults(protect_content=True))
+            .updater(None)
+            .build()
+        )
         _tg_app.add_handler(CommandHandler("start",    cmd_start))
         _tg_app.add_handler(CommandHandler("stats",    cmd_stats))
         _tg_app.add_handler(CommandHandler("liberar",   cmd_liberar))
