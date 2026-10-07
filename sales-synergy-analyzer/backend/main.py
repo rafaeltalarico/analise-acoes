@@ -997,12 +997,23 @@ async def cb_send_menu(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def cb_ask_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.callback_query.answer()
+    # Delete previous orphaned "Digite o ticker..." prompt if it exists
+    prev_msg_id = context.user_data.get("ask_ticker_msg_id")
+    if prev_msg_id and prev_msg_id != update.callback_query.message.message_id:
+        try:
+            await context.bot.delete_message(
+                chat_id=update.effective_chat.id,
+                message_id=prev_msg_id,
+            )
+        except Exception:
+            pass
     context.user_data["awaiting_ticker"] = True
     await update.callback_query.edit_message_text(
         "Digite o ticker da ação que deseja analisar:\n<i>Exemplos: AAPL, MSFT, NVDA, KLAC</i>",
         reply_markup=_back_markup(),
         parse_mode=ParseMode.HTML,
     )
+    context.user_data["ask_ticker_msg_id"] = update.callback_query.message.message_id
 
 
 async def _build_movers_keyboard(mover_type: str):
