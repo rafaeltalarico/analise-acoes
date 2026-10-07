@@ -134,9 +134,9 @@ def compute_value_checks(
     target_mean = safe_float(info.get("targetMeanPrice"))
 
     fair_value = calculate_dcf_fair_value(
-        free_cash_flow=info.get("freeCashflow"),
-        shares_outstanding=info.get("sharesOutstanding"),
-        beta=info.get("beta"),
+        free_cash_flow=safe_float(info.get("freeCashflow")),
+        shares_outstanding=safe_float(info.get("sharesOutstanding")),
+        beta=safe_float(info.get("beta")),
         growth_estimate=forward_earnings_growth,
     )
 
