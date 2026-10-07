@@ -1003,7 +1003,6 @@ async def cb_ask_ticker(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=_back_markup(),
         parse_mode=ParseMode.HTML,
     )
-    context.user_data["ask_ticker_msg_id"] = update.callback_query.message.message_id
 
 
 async def _build_movers_keyboard(mover_type: str):
@@ -1372,23 +1371,9 @@ async def handle_text(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data["awaiting_ticker"] = False
     _log(update.effective_chat.id, f"analisar_acao:{ticker}", update.effective_user)
-    ask_msg_id = context.user_data.pop("ask_ticker_msg_id", None)
-    if ask_msg_id:
-        try:
-            wait_msg = await context.bot.edit_message_text(
-                chat_id=update.effective_chat.id,
-                message_id=ask_msg_id,
-                text=f"🔍 Analisando <b>{ticker}</b>...",
-                parse_mode=ParseMode.HTML,
-            )
-        except Exception:
-            wait_msg = await update.message.reply_text(
-                f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
-            )
-    else:
-        wait_msg = await update.message.reply_text(
-            f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
-        )
+    wait_msg = await update.message.reply_text(
+        f"🔍 Analisando <b>{ticker}</b>...", parse_mode=ParseMode.HTML
+    )
     await _do_analysis(ticker, wait_msg)
 
 
