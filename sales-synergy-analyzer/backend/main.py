@@ -39,6 +39,7 @@ AV_BASE = "https://www.alphavantage.co/query"
 
 from services.snowflake_service import get_snowflake_analysis, get_peers, get_fallback_peers
 from services.claude_service import translate_news_items
+from whatsapp_handler import wa_db_init, process_wa_message
 
 STEP_TIMEOUT = 30
 
@@ -1739,6 +1740,7 @@ async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
 async def lifespan(app: FastAPI):
     global _tg_app
     _db_init()
+    wa_db_init()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if token:
         _tg_app = (
@@ -2069,6 +2071,40 @@ async def market_summary():
     except Exception as e:
         print(f"[summary] erro: {e}")
         raise HTTPException(status_code=502, detail=str(e))
+
+
+# ---------------------------------------------------------------------------
+# WhatsApp webhook
+# ---------------------------------------------------------------------------
+
+@app.get("/webhook/whatsapp")
+async def whatsapp_verify(request: Request):
+    """Meta webhook verification challenge."""
+    params = dict(request.query_params)
+    mode      = params.get("hub.mode")
+    token     = params.get("hub.verify_token")
+    challenge = params.get("hub.challenge")
+    verify_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
+    if mode == "subscribe" and token == verify_token:
+        return int(challenge)
+    raise HTTPException(status_code=403, detail="Token inválido.")
+
+
+@app.post("/webhook/whatsapp")
+async def whatsapp_webhook(request: Request):
+    """Receives incoming WhatsApp messages."""
+    data = await request.json()
+    try:
+        for entry in data.get("entry", []):
+            for change in entry.get("changes", []):
+                value = change.get("value", {})
+                for message in value.get("messages", []):
+                    phone = message.get("from", "")
+                    if phone:
+                        asyncio.create_task(process_wa_message(phone, message))
+    except Exception as e:
+        print(f"[whatsapp] Erro ao processar mensagem: {e}", flush=True)
+    return {"status": "ok"}
 
 
 if __name__ == "__main__":
