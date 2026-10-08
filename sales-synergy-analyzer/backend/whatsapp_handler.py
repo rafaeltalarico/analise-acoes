@@ -202,9 +202,23 @@ def _wa_relatorio_text() -> str:
     return "\n".join(lines)
 
 
+def _wa_phones_match(phone: str, owner: str) -> bool:
+    """Compare phones tolerating the Brazilian 9th-digit omission in webhooks."""
+    p = phone.replace("+", "").replace(" ", "")
+    o = owner.replace("+", "").replace(" ", "")
+    if p == o:
+        return True
+    # Webhook may drop the 9th digit: 5585 9XXXXXXX → 5585 XXXXXXX
+    if len(p) == 12 and len(o) == 13 and o.startswith("55"):
+        return p == o[:4] + o[5:]
+    if len(o) == 12 and len(p) == 13 and p.startswith("55"):
+        return o == p[:4] + p[5:]
+    return False
+
+
 async def _wa_handle_admin(phone: str, text: str) -> bool:
-    owner = os.getenv("WHATSAPP_OWNER_PHONE", "").replace("+", "").replace(" ", "")
-    if not owner or phone.replace("+", "") != owner:
+    owner = os.getenv("WHATSAPP_OWNER_PHONE", "")
+    if not owner or not _wa_phones_match(phone, owner):
         return False
     cmd = text.strip().lower()
     if cmd in ("/stats", "stats"):
