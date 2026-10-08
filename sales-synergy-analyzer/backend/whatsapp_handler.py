@@ -537,7 +537,7 @@ async def _send_gainers(phone: str) -> None:
                 "price": round(float(price), 2),
                 "change_pct": round(float(chg_pct), 2) if chg_pct is not None else None,
             })
-            if len(results) >= 10:
+            if len(results) >= 5:
                 break
 
         if not results:
@@ -546,7 +546,7 @@ async def _send_gainers(phone: str) -> None:
             return
 
         rows = []
-        for r in results[:10]:
+        for r in results[:5]:
             chg = r.get("change_pct")
             desc = f"${r['price']:.2f}  +{chg:.2f}%" if chg is not None else f"${r['price']:.2f}"
             rows.append({
@@ -560,7 +560,10 @@ async def _send_gainers(phone: str) -> None:
             header="📈 Maiores Altas do Dia",
             body="Selecione uma ação para analisar:",
             button_label="Ver ações",
-            sections=[{"title": "Top Altas", "rows": rows}],
+            sections=[
+                {"title": "Top Altas", "rows": rows},
+                {"title": "Navegação", "rows": [{"id": "back:menu", "title": "🏠 Menu Principal"}]},
+            ],
         )
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores altas: {e}")
@@ -588,7 +591,7 @@ async def _send_losers(phone: str) -> None:
                 "price": round(float(price), 2),
                 "change_pct": round(float(chg_pct), 2) if chg_pct is not None else None,
             })
-            if len(results) >= 10:
+            if len(results) >= 5:
                 break
 
         if not results:
@@ -597,7 +600,7 @@ async def _send_losers(phone: str) -> None:
             return
 
         rows = []
-        for r in results[:10]:
+        for r in results[:5]:
             chg = r.get("change_pct")
             desc = f"${r['price']:.2f}  {chg:.2f}%" if chg is not None else f"${r['price']:.2f}"
             rows.append({
@@ -611,7 +614,10 @@ async def _send_losers(phone: str) -> None:
             header="📉 Maiores Baixas do Dia",
             body="Selecione uma ação para analisar:",
             button_label="Ver ações",
-            sections=[{"title": "Top Baixas", "rows": rows}],
+            sections=[
+                {"title": "Top Baixas", "rows": rows},
+                {"title": "Navegação", "rows": [{"id": "back:menu", "title": "🏠 Menu Principal"}]},
+            ],
         )
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores baixas: {e}")
