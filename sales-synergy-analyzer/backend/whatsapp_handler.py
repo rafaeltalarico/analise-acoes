@@ -143,6 +143,104 @@ def wa_db_set_subscription(phone: str, expires: datetime) -> None:
         pass
 
 
+def _wa_db_list_users() -> list[dict]:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.row_factory = sqlite3.Row
+        rows = con.execute("SELECT * FROM wa_users ORDER BY first_seen DESC").fetchall()
+        con.close()
+        return [dict(r) for r in rows]
+    except Exception:
+        return []
+
+
+def _wa_stats_text() -> str:
+    users = _wa_db_list_users()
+    now = datetime.now(timezone.utc)
+    ativos = trials = expirados = 0
+    for u in users:
+        trial_exp = datetime.fromisoformat(u["trial_expires"])
+        sub_str = u.get("subscription_expires")
+        if sub_str and datetime.fromisoformat(sub_str) > now:
+            ativos += 1
+        elif now <= trial_exp:
+            trials += 1
+        else:
+            expirados += 1
+    return (
+        "📊 *Radar de Ativos — WhatsApp*\n\n"
+        f"✅ Assinantes ativos: *{ativos}*\n"
+        f"⏱ Em trial: *{trials}*\n"
+        f"🔒 Expirados: *{expirados}*\n"
+        f"👥 Total: *{len(users)}*"
+    )
+
+
+def _wa_relatorio_text() -> str:
+    users = _wa_db_list_users()
+    now = datetime.now(timezone.utc)
+    ativos = trials = expirados = 0
+    lines = [_wa_stats_text(), ""]
+    for u in users:
+        phone = u["phone"]
+        trial_exp = datetime.fromisoformat(u["trial_expires"])
+        sub_str = u.get("subscription_expires")
+        if sub_str and datetime.fromisoformat(sub_str) > now:
+            status = "✅ Ativo"
+            exp_date = datetime.fromisoformat(sub_str).strftime("%d/%m/%Y")
+            ativos += 1
+        elif now <= trial_exp:
+            status = "⏱ Trial"
+            exp_date = trial_exp.strftime("%d/%m/%Y")
+            trials += 1
+        else:
+            status = "🔒 Expirado"
+            exp_date = trial_exp.strftime("%d/%m/%Y")
+            expirados += 1
+        first = datetime.fromisoformat(u["first_seen"]).strftime("%d/%m/%Y")
+        lines.append(f"+{phone} | {status} até {exp_date} | desde {first}")
+    return "\n".join(lines)
+
+
+async def _wa_handle_admin(phone: str, text: str) -> bool:
+    owner = os.getenv("WHATSAPP_OWNER_PHONE", "").replace("+", "").replace(" ", "")
+    if not owner or phone.replace("+", "") != owner:
+        return False
+    cmd = text.strip().lower()
+    if cmd in ("/stats", "stats"):
+        await wa_send_text(phone, _wa_stats_text())
+        return True
+    if cmd in ("/relatorio", "relatorio", "/relatório", "relatório"):
+        await wa_send_text(phone, _wa_relatorio_text())
+        return True
+    if cmd in ("/usuarios", "usuarios", "/usuários", "usuários"):
+        users = _wa_db_list_users()
+        now = datetime.now(timezone.utc)
+        lines = [f"👥 *Usuários ({len(users)})*\n"]
+        for u in users:
+            trial_exp = datetime.fromisoformat(u["trial_expires"])
+            sub_str = u.get("subscription_expires")
+            if sub_str and datetime.fromisoformat(sub_str) > now:
+                status = "✅"
+            elif now <= trial_exp:
+                status = "⏱"
+            else:
+                status = "🔒"
+            lines.append(f"{status} +{u['phone']}")
+        await wa_send_text(phone, "\n".join(lines))
+        return True
+    if cmd.startswith("/liberar ") or cmd.startswith("liberar "):
+        parts = text.strip().split()
+        if len(parts) >= 2:
+            target = parts[1].replace("+", "")
+            days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 30
+            expires = datetime.now(timezone.utc) + timedelta(days=days)
+            wa_db_set_subscription(target, expires)
+            await wa_send_text(phone, f"✅ +{target} liberado por {days} dias (até {expires.strftime('%d/%m/%Y')}).")
+        return True
+    return False
+
+
 # ---------------------------------------------------------------------------
 # Meta Cloud API helpers
 # ---------------------------------------------------------------------------
@@ -798,6 +896,9 @@ async def process_wa_message(phone: str, message: dict) -> None:
 
     if msg_type == "text":
         text = message.get("text", {}).get("body", "").strip()
+
+        if await _wa_handle_admin(phone, text):
+            return
 
         if state.get("state") == "awaiting_ticker":
             ticker = text.upper()
