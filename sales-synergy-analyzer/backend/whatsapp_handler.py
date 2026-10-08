@@ -501,15 +501,34 @@ async def _send_sectors_menu(phone: str) -> None:
     _set_state(phone, analysis_source="")
     rows = [
         {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
-        for s in SECTOR_NAMES[:10]
+        for s in SECTOR_NAMES[:9]
     ]
+    rows.append({"id": "menu:sectors_page2", "title": "Ver mais setores ›"})
     await wa_send_list(
         phone=phone,
         header="🏢 Setores de Mercado",
         body="Escolha um setor para ver as principais ações:",
         button_label="Ver setores",
         sections=[
-            {"title": "Setores", "rows": rows},
+            {"title": "Setores (1-9)", "rows": rows},
+        ],
+    )
+
+
+async def _send_sectors_menu_page2(phone: str) -> None:
+    _set_state(phone, analysis_source="")
+    rows = [
+        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
+        for s in SECTOR_NAMES[9:]
+    ]
+    rows.append({"id": "back:menu", "title": "🏠 Menu Principal"})
+    await wa_send_list(
+        phone=phone,
+        header="🏢 Setores de Mercado",
+        body="Escolha um setor para ver as principais ações:",
+        button_label="Ver setores",
+        sections=[
+            {"title": "Setores (10-11)", "rows": rows},
         ],
     )
 
@@ -795,6 +814,9 @@ async def _handle_list_reply(phone: str, item_id: str) -> None:
 
     elif item_id == "menu:sectors":
         await _send_sectors_menu(phone)
+
+    elif item_id == "menu:sectors_page2":
+        await _send_sectors_menu_page2(phone)
 
     elif item_id == "menu:summary":
         await _send_summary(phone)
