@@ -147,14 +147,25 @@ def wa_db_set_subscription(phone: str, expires: datetime) -> None:
 # Meta Cloud API helpers
 # ---------------------------------------------------------------------------
 
+def _wa_is_dev() -> bool:
+    return os.getenv("WHATSAPP_ENV", "prod").lower() == "dev"
+
+
 def _wa_api_url() -> str:
-    pid = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
+    if _wa_is_dev():
+        pid = os.getenv("WHATSAPP_TEST_PHONE_NUMBER_ID", "")
+    else:
+        pid = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
     return f"https://graph.facebook.com/v20.0/{pid}/messages"
 
 
 def _wa_headers() -> dict:
+    if _wa_is_dev():
+        token = os.getenv("WHATSAPP_TEST_ACCESS_TOKEN", "")
+    else:
+        token = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
     return {
-        "Authorization": f"Bearer {os.getenv('WHATSAPP_ACCESS_TOKEN', '')}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
 
