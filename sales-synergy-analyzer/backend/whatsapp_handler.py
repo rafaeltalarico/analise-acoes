@@ -162,6 +162,8 @@ def _wa_headers() -> dict:
 async def _wa_post(payload: dict) -> None:
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(_wa_api_url(), headers=_wa_headers(), json=payload)
+        if not resp.is_success:
+            print(f"[whatsapp] API error {resp.status_code}: {resp.text}", flush=True)
         resp.raise_for_status()
 
 
