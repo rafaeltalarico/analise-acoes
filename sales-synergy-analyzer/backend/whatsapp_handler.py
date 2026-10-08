@@ -453,10 +453,11 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
         elif source.startswith("sector:"):
             sector_name = source.split(":", 1)[1]
             short = SECTOR_SHORT.get(sector_name, sector_name)[:14]
+            sector_id = sector_name.replace(" ", "_")
             buttons = [
-                {"type": "reply", "reply": {"id": f"back:{source}", "title": f"🔙 {short}"}},
-                {"type": "reply", "reply": {"id": "back:sectors",   "title": "🏢 Setores"}},
-                {"type": "reply", "reply": {"id": "back:menu",      "title": "🏠 Menu Principal"}},
+                {"type": "reply", "reply": {"id": f"back:sector:{sector_id}", "title": f"🔙 {short}"}},
+                {"type": "reply", "reply": {"id": "back:sectors",              "title": "🏢 Setores"}},
+                {"type": "reply", "reply": {"id": "back:menu",                 "title": "🏠 Menu Principal"}},
             ]
         else:
             buttons = [
@@ -497,11 +498,11 @@ async def _send_main_menu(phone: str) -> None:
 async def _send_sectors_menu(phone: str) -> None:
     _set_state(phone, analysis_source="")
     rows_a = [
-        {"id": f"sector:{s}", "title": s[:24]}
+        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
         for s in SECTOR_NAMES[:6]
     ]
     rows_b = [
-        {"id": f"sector:{s}", "title": s[:24]}
+        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
         for s in SECTOR_NAMES[6:]
     ]
     await wa_send_list(
@@ -809,7 +810,7 @@ async def _handle_list_reply(phone: str, item_id: str) -> None:
         )
 
     elif item_id.startswith("sector:"):
-        sector_name = item_id.split(":", 1)[1]
+        sector_name = item_id.split(":", 1)[1].replace("_", " ")
         await _send_sector_stocks(phone, sector_name)
 
     elif item_id.startswith("analyze:"):
@@ -834,7 +835,7 @@ async def _handle_button_reply(phone: str, btn_id: str) -> None:
         await _send_sectors_menu(phone)
 
     elif btn_id.startswith("back:sector:"):
-        sector_name = btn_id.split(":", 2)[2]
+        sector_name = btn_id.split(":", 2)[2].replace("_", " ")
         await _send_sector_stocks(phone, sector_name)
 
     elif btn_id == "menu:ticker":
