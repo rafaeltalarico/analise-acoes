@@ -499,13 +499,9 @@ async def _send_main_menu(phone: str) -> None:
 
 async def _send_sectors_menu(phone: str) -> None:
     _set_state(phone, analysis_source="")
-    rows_a = [
+    rows = [
         {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
-        for s in SECTOR_NAMES[:6]
-    ]
-    rows_b = [
-        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
-        for s in SECTOR_NAMES[6:]
+        for s in SECTOR_NAMES[:10]
     ]
     await wa_send_list(
         phone=phone,
@@ -513,8 +509,7 @@ async def _send_sectors_menu(phone: str) -> None:
         body="Escolha um setor para ver as principais ações:",
         button_label="Ver setores",
         sections=[
-            {"title": "Setores (1-6)", "rows": rows_a},
-            {"title": "Setores (7-11)", "rows": rows_b},
+            {"title": "Setores", "rows": rows},
         ],
     )
 
