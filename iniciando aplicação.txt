@@ -17,4 +17,4 @@ n8n local:
 C:\Users\Jessica Pio\projetos\analise-acoes> $env:N8N_WEBHOOK_URL="https://persuader-freedom-theorize.ngrok-free.dev"; n8n start
 
 - ngrok: abrir o ngrok digitando "ngrok" no menu iniciar
-ngrok http 5678
+ngrok http 5678 ou ngrok http 8000 se for para testar a versão local no telegram 

@@ -170,7 +170,17 @@ def _wa_headers() -> dict:
     }
 
 
+def _br_fix(phone: str) -> str:
+    """Celular BR sem o 9º dígito (55 + DDD + 8 dígitos) -> adiciona o 9."""
+    if phone.startswith("55") and len(phone) == 12 and phone[4] in "6789":
+        return phone[:4] + "9" + phone[4:]
+    return phone
+
 async def _wa_post(payload: dict) -> None:
+    if os.getenv("WHATSAPP_ENV", "prod").lower() == "local":
+        print(f"[whatsapp:LOCAL] -> {payload}", flush=True)
+        return
+    payload["to"] = _br_fix(payload["to"])
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.post(_wa_api_url(), headers=_wa_headers(), json=payload)
         if not resp.is_success:
