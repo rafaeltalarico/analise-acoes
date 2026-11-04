@@ -891,6 +891,17 @@ async def _send_summary(phone: str) -> None:
 
 async def process_wa_message(phone: str, message: dict) -> None:
     """Entry point for incoming WhatsApp messages."""
+    msg_type = message.get("type")
+    state = _get_state(phone)
+
+    # Admin commands bypass the access check so the owner can manage users
+    # even when their own trial/subscription has expired.
+    if msg_type == "text":
+        text = message.get("text", {}).get("body", "").strip()
+
+        if await _wa_handle_admin(phone, text):
+            return
+
     allowed, status = _wa_check_access(phone)
     if not allowed:
         pix_key = os.getenv("PIX_KEY", "")
@@ -905,15 +916,7 @@ async def process_wa_message(phone: str, message: dict) -> None:
         )
         return
 
-    msg_type = message.get("type")
-    state = _get_state(phone)
-
     if msg_type == "text":
-        text = message.get("text", {}).get("body", "").strip()
-
-        if await _wa_handle_admin(phone, text):
-            return
-
         if state.get("state") == "awaiting_ticker":
             ticker = text.upper()
             if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
