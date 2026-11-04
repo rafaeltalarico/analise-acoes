@@ -113,10 +113,16 @@ def _wa_db_register(phone: str) -> None:
 
 
 def _wa_check_access(phone: str) -> tuple[bool, str]:
+    # Try exact match first, then 9th-digit variant
     user = _wa_db_get_user(phone)
     if not user:
-        _wa_db_register(phone)
-        return True, f"trial:{_TRIAL_DAYS}"
+        all_users = _wa_db_list_users()
+        matched = next((u for u in all_users if _wa_phones_match(phone, u["phone"])), None)
+        if matched:
+            user = matched
+        else:
+            _wa_db_register(phone)
+            return True, f"trial:{_TRIAL_DAYS}"
     now = datetime.now(timezone.utc)
     trial_exp = datetime.fromisoformat(user["trial_expires"])
     if now <= trial_exp:
