@@ -6,6 +6,7 @@ import re
 import sqlite3
 import time
 import httpx
+import holidays
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone, time as dt_time
 from typing import Optional
@@ -1711,8 +1712,24 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         print(f"[canal] Erro ao postar notícias: {e}", flush=True)
 
 
+_br_holidays = holidays.Brazil(state="BR")
+
+
+def _is_market_day() -> bool:
+    """Retorna False em fins de semana e feriados nacionais brasileiros."""
+    today = datetime.now(tz=timezone(timedelta(hours=-3))).date()
+    if today.weekday() >= 5:  # 5=sábado, 6=domingo
+        return False
+    if today in _br_holidays:
+        return False
+    return True
+
+
 async def job_morning(context: ContextTypes.DEFAULT_TYPE) -> None:
     """10h30 BRT (13h30 UTC): First Look + maiores altas/baixas."""
+    if not _is_market_day():
+        print("[canal] Job manhã ignorado (FDS/feriado).", flush=True)
+        return
     print("[canal] Job manhã iniciado.", flush=True)
     await _channel_post_news(context.bot, "First Look")
     await _channel_post_movers(context.bot)
@@ -1720,12 +1737,18 @@ async def job_morning(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 async def job_midday(context: ContextTypes.DEFAULT_TYPE) -> None:
     """12h BRT (15h UTC): maiores altas/baixas."""
+    if not _is_market_day():
+        print("[canal] Job meio-dia ignorado (FDS/feriado).", flush=True)
+        return
     print("[canal] Job meio-dia iniciado.", flush=True)
     await _channel_post_movers(context.bot)
 
 
 async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
     """20h30 BRT (23h30 UTC): Market Today + maiores altas/baixas."""
+    if not _is_market_day():
+        print("[canal] Job tarde ignorado (FDS/feriado).", flush=True)
+        return
     print("[canal] Job tarde iniciado.", flush=True)
     await _channel_post_news(context.bot, "Market Today")
     await _channel_post_movers(context.bot)
