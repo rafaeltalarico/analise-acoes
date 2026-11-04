@@ -249,8 +249,11 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
             target = parts[1].replace("+", "")
             days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 30
             expires = datetime.now(timezone.utc) + timedelta(days=days)
-            wa_db_set_subscription(target, expires)
-            await wa_send_text(phone, f"✅ +{target} liberado por {days} dias (até {expires.strftime('%d/%m/%Y')}).")
+            # Resolve the phone as stored in the DB (may differ by Brazilian 9th digit)
+            all_users = _wa_db_list_users()
+            stored = next((u["phone"] for u in all_users if _wa_phones_match(target, u["phone"])), target)
+            wa_db_set_subscription(stored, expires)
+            await wa_send_text(phone, f"✅ +{stored} liberado por {days} dias (até {expires.strftime('%d/%m/%Y')}).")
         return True
     return False
 
