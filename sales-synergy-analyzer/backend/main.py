@@ -1713,7 +1713,7 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         print(f"[canal] Erro ao postar notícias: {e}", flush=True)
 
 
-_br_holidays = holidays.Brazil(state="BR")
+_br_holidays = holidays.Brazil()
 
 
 def _is_market_day() -> bool:
