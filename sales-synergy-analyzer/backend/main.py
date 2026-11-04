@@ -1712,7 +1712,7 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
 
 
 async def job_morning(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """8h BRT (11h UTC): First Look + maiores altas/baixas."""
+    """10h30 BRT (13h30 UTC): First Look + maiores altas/baixas."""
     print("[canal] Job manhã iniciado.", flush=True)
     await _channel_post_news(context.bot, "First Look")
     await _channel_post_movers(context.bot)
@@ -1725,7 +1725,7 @@ async def job_midday(context: ContextTypes.DEFAULT_TYPE) -> None:
 
 
 async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
-    """17h BRT (20h UTC): Market Today + maiores altas/baixas."""
+    """20h30 BRT (23h30 UTC): Market Today + maiores altas/baixas."""
     print("[canal] Job tarde iniciado.", flush=True)
     await _channel_post_news(context.bot, "Market Today")
     await _channel_post_movers(context.bot)
@@ -1766,10 +1766,10 @@ async def lifespan(app: FastAPI):
 
         # Scheduled channel jobs (BRT = UTC-3)
         if os.getenv("TELEGRAM_CHANNEL_ID", ""):
-            _tg_app.job_queue.run_daily(job_morning, time=dt_time(12, 30, tzinfo=timezone.utc))  # 09h30 BRT
+            _tg_app.job_queue.run_daily(job_morning, time=dt_time(13, 30, tzinfo=timezone.utc))  # 10h30 BRT
             _tg_app.job_queue.run_daily(job_midday,  time=dt_time(15,  0, tzinfo=timezone.utc))  # 12h00 BRT
-            _tg_app.job_queue.run_daily(job_evening, time=dt_time(22, 30, tzinfo=timezone.utc))  # 19h30 BRT
-            print("[canal] Jobs agendados: 09h30, 12h00, 19h30 BRT.", flush=True)
+            _tg_app.job_queue.run_daily(job_evening, time=dt_time(23, 30, tzinfo=timezone.utc))  # 20h30 BRT
+            print("[canal] Jobs agendados: 10h30, 12h00, 20h30 BRT.", flush=True)
 
         await _tg_app.initialize()
         webhook_url = os.getenv("TELEGRAM_WEBHOOK_URL", "").rstrip("/")
