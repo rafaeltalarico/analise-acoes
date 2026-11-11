@@ -1696,9 +1696,10 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         items = [f"{i}. {item}" for i, item in enumerate(news, 1)]
         chunks: list[str] = []
         current: list[str] = []
+        limit = _MAX_MSG - len(_CHANNEL_CTA)
         for item in items:
             candidate = f"{header}\n\n" + "\n\n".join(current + [item])
-            if len(candidate) > _MAX_MSG and current:
+            if len(candidate) > limit and current:
                 chunks.append(f"{header}\n\n" + "\n\n".join(current))
                 current = [item]
             else:
