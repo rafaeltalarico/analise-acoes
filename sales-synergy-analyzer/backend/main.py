@@ -1684,6 +1684,7 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         if not news:
             return
         news = await translate_news_items(news)
+        news = [item if len(item) <= 500 else item[:497] + "…" for item in news]
 
         if "First Look" in subject:
             header = "🌅 <b>FIRST LOOK — Resumo da Manhã</b>"
