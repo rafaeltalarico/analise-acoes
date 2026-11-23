@@ -1713,7 +1713,7 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         print(f"[canal] Erro ao postar notícias: {e}", flush=True)
 
 
-_br_holidays = holidays.Brazil(state="BR")
+_br_holidays = holidays.Brazil()
 
 
 def _is_market_day() -> bool:
@@ -2097,34 +2097,33 @@ async def market_summary():
 
 
 # ---------------------------------------------------------------------------
-# WhatsApp webhook
+# WhatsApp webhook (WAHA)
 # ---------------------------------------------------------------------------
-
-@app.get("/webhook/whatsapp")
-async def whatsapp_verify(request: Request):
-    """Meta webhook verification challenge."""
-    params = dict(request.query_params)
-    mode      = params.get("hub.mode")
-    token     = params.get("hub.verify_token")
-    challenge = params.get("hub.challenge")
-    verify_token = os.getenv("WHATSAPP_VERIFY_TOKEN", "")
-    if mode == "subscribe" and token == verify_token:
-        return int(challenge)
-    raise HTTPException(status_code=403, detail="Token inválido.")
-
 
 @app.post("/webhook/whatsapp")
 async def whatsapp_webhook(request: Request):
-    """Receives incoming WhatsApp messages."""
+    """Receives incoming WhatsApp messages from WAHA."""
     data = await request.json()
     try:
-        for entry in data.get("entry", []):
-            for change in entry.get("changes", []):
-                value = change.get("value", {})
-                for message in value.get("messages", []):
-                    phone = message.get("from", "")
-                    if phone:
-                        asyncio.create_task(process_wa_message(phone, message))
+        event = data.get("event")
+        if event != "message":
+            return {"status": "ok"}
+        payload = data.get("payload", {})
+        from_field = payload.get("from", "")
+        body = payload.get("body", "")
+        # Ignore group messages and status updates
+        if not from_field or from_field.endswith("@g.us") or not body:
+            return {"status": "ok"}
+        # Strip WAHA suffix to get bare phone number
+        phone = (
+            from_field
+            .replace("@c.us", "")
+            .replace("@s.whatsapp.net", "")
+            .replace("+", "")
+            .strip()
+        )
+        if phone:
+            asyncio.create_task(process_wa_message(phone, body))
     except Exception as e:
         print(f"[whatsapp] Erro ao processar mensagem: {e}", flush=True)
     return {"status": "ok"}

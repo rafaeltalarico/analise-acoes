@@ -1,5 +1,5 @@
 """
-WhatsApp bot handler using Meta Cloud API (Interactive List Messages).
+WhatsApp bot handler using WAHA (WhatsApp HTTP API, self-hosted).
 """
 import asyncio
 import os
@@ -18,7 +18,6 @@ from services.snowflake_service import get_snowflake_analysis, get_peers, get_fa
 # ---------------------------------------------------------------------------
 
 _WA_STATE: dict[str, dict] = {}
-
 _STEP_TIMEOUT = 30
 
 SECTOR_NAMES = [
@@ -42,19 +41,10 @@ SECTOR_NORMALIZE = {
     "basic materials": "Basic Materials",
 }
 
-# Short labels for sector back buttons (WhatsApp button title max 20 chars)
-SECTOR_SHORT = {
-    "Financial Services": "Financials",
-    "Consumer Cyclical": "Cons. Cyclical",
-    "Communication Services": "Communication",
-    "Consumer Defensive": "Cons. Defensive",
-    "Basic Materials": "Materials",
-}
-
 
 def _get_state(phone: str) -> dict:
     if phone not in _WA_STATE:
-        _WA_STATE[phone] = {"state": "idle", "analysis_source": ""}
+        _WA_STATE[phone] = {"state": "idle", "analysis_source": "", "options": [], "sector": ""}
     return _WA_STATE[phone]
 
 
@@ -115,8 +105,13 @@ def _wa_db_register(phone: str) -> None:
 def _wa_check_access(phone: str) -> tuple[bool, str]:
     user = _wa_db_get_user(phone)
     if not user:
-        _wa_db_register(phone)
-        return True, f"trial:{_TRIAL_DAYS}"
+        all_users = _wa_db_list_users()
+        matched = next((u for u in all_users if _wa_phones_match(phone, u["phone"])), None)
+        if matched:
+            user = matched
+        else:
+            _wa_db_register(phone)
+            return True, f"trial:{_TRIAL_DAYS}"
     now = datetime.now(timezone.utc)
     trial_exp = datetime.fromisoformat(user["trial_expires"])
     if now <= trial_exp:
@@ -179,7 +174,6 @@ def _wa_stats_text() -> str:
 def _wa_relatorio_text() -> str:
     users = _wa_db_list_users()
     now = datetime.now(timezone.utc)
-    ativos = trials = expirados = 0
     lines = [_wa_stats_text(), ""]
     for u in users:
         phone = u["phone"]
@@ -188,15 +182,12 @@ def _wa_relatorio_text() -> str:
         if sub_str and datetime.fromisoformat(sub_str) > now:
             status = "✅ Ativo"
             exp_date = datetime.fromisoformat(sub_str).strftime("%d/%m/%Y")
-            ativos += 1
         elif now <= trial_exp:
             status = "⏱ Trial"
             exp_date = trial_exp.strftime("%d/%m/%Y")
-            trials += 1
         else:
             status = "🔒 Expirado"
             exp_date = trial_exp.strftime("%d/%m/%Y")
-            expirados += 1
         first = datetime.fromisoformat(u["first_seen"]).strftime("%d/%m/%Y")
         lines.append(f"+{phone} | {status} até {exp_date} | desde {first}")
     return "\n".join(lines)
@@ -246,8 +237,11 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
     if cmd.startswith("/liberar ") or cmd.startswith("liberar "):
         parts = text.strip().split()
         if len(parts) >= 2:
-            target = parts[1].replace("+", "")
+            target_raw = parts[1].replace("+", "")
             days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else 30
+            all_users = _wa_db_list_users()
+            matched = next((u for u in all_users if _wa_phones_match(target_raw, u["phone"])), None)
+            target = matched["phone"] if matched else target_raw
             expires = datetime.now(timezone.utc) + timedelta(days=days)
             wa_db_set_subscription(target, expires)
             await wa_send_text(phone, f"✅ +{target} liberado por {days} dias (até {expires.strftime('%d/%m/%Y')}).")
@@ -256,94 +250,46 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Meta Cloud API helpers
+# WAHA API helpers
 # ---------------------------------------------------------------------------
 
-def _wa_is_dev() -> bool:
-    return os.getenv("WHATSAPP_ENV", "prod").lower() == "dev"
+def _waha_url() -> str:
+    return os.getenv("WAHA_URL", "http://waha:3000")
 
 
-def _wa_api_url() -> str:
-    if _wa_is_dev():
-        pid = os.getenv("WHATSAPP_TEST_PHONE_NUMBER_ID", "")
-    else:
-        pid = os.getenv("WHATSAPP_PHONE_NUMBER_ID", "")
-    return f"https://graph.facebook.com/v20.0/{pid}/messages"
+def _waha_headers() -> dict:
+    headers = {"Content-Type": "application/json"}
+    api_key = os.getenv("WAHA_API_KEY", "")
+    if api_key:
+        headers["X-Api-Key"] = api_key
+    return headers
 
 
-def _wa_headers() -> dict:
-    if _wa_is_dev():
-        token = os.getenv("WHATSAPP_TEST_ACCESS_TOKEN", "")
-    else:
-        token = os.getenv("WHATSAPP_ACCESS_TOKEN", "")
-    return {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json",
-    }
+def _waha_chat_id(phone: str) -> str:
+    """Convert bare phone number to WAHA chatId format."""
+    phone = phone.replace("+", "").replace(" ", "").strip()
+    if phone.endswith("@c.us") or phone.endswith("@g.us"):
+        return phone
+    return f"{phone}@c.us"
 
 
-def _br_fix(phone: str) -> str:
-    """Celular BR sem o 9º dígito (55 + DDD + 8 dígitos) -> adiciona o 9."""
-    if phone.startswith("55") and len(phone) == 12 and phone[4] in "6789":
-        return phone[:4] + "9" + phone[4:]
-    return phone
-
-async def _wa_post(payload: dict) -> None:
+async def _waha_post(endpoint: str, payload: dict) -> None:
     if os.getenv("WHATSAPP_ENV", "prod").lower() == "local":
-        print(f"[whatsapp:LOCAL] -> {payload}", flush=True)
+        print(f"[whatsapp:LOCAL] {endpoint} -> {payload}", flush=True)
         return
-    payload["to"] = _br_fix(payload["to"])
+    url = f"{_waha_url()}{endpoint}"
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(_wa_api_url(), headers=_wa_headers(), json=payload)
+        resp = await client.post(url, headers=_waha_headers(), json=payload)
         if not resp.is_success:
-            print(f"[whatsapp] API error {resp.status_code}: {resp.text}", flush=True)
+            print(f"[whatsapp] WAHA error {resp.status_code}: {resp.text}", flush=True)
         resp.raise_for_status()
 
 
 async def wa_send_text(phone: str, text: str) -> None:
-    await _wa_post({
-        "messaging_product": "whatsapp",
-        "to": phone,
-        "type": "text",
-        "text": {"body": text[:4096]},
-    })
-
-
-async def wa_send_list(
-    phone: str,
-    body: str,
-    button_label: str,
-    sections: list,
-    header: str = "",
-) -> None:
-    interactive: dict = {
-        "type": "list",
-        "body": {"text": body[:1024]},
-        "action": {
-            "button": button_label[:20],
-            "sections": sections,
-        },
-    }
-    if header:
-        interactive["header"] = {"type": "text", "text": header[:60]}
-    await _wa_post({
-        "messaging_product": "whatsapp",
-        "to": phone,
-        "type": "interactive",
-        "interactive": interactive,
-    })
-
-
-async def wa_send_buttons(phone: str, body: str, buttons: list) -> None:
-    await _wa_post({
-        "messaging_product": "whatsapp",
-        "to": phone,
-        "type": "interactive",
-        "interactive": {
-            "type": "button",
-            "body": {"text": body[:1024]},
-            "action": {"buttons": buttons[:3]},
-        },
+    await _waha_post("/api/sendText", {
+        "chatId": _waha_chat_id(phone),
+        "text": text[:4096],
+        "session": "default",
     })
 
 
@@ -516,8 +462,6 @@ def _fetch_analysts_wa(price: Optional[float], info: dict, stock=None) -> dict:
 
 async def _do_wa_analysis(phone: str, ticker: str) -> None:
     """Run full stock analysis and send result to the given WhatsApp phone number."""
-    source = _get_state(phone).get("analysis_source", "")
-
     await wa_send_text(phone, f"🔍 Analisando *{ticker}*...")
 
     try:
@@ -532,6 +476,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
             )
         except Exception as e:
             await wa_send_text(phone, f"❌ Erro na análise de *{ticker}*: {e}")
+            await _send_main_menu(phone)
             return
 
         stock = yf.Ticker(ticker)
@@ -545,6 +490,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                     f"Verifique se o símbolo está correto.\n"
                     f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
                 )
+                await _send_main_menu(phone)
                 return
 
             company_name = info.get("longName") or info.get("shortName", ticker)
@@ -569,101 +515,43 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                 f"Verifique o símbolo ou tente novamente.\n"
                 f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
             )
+            await _send_main_menu(phone)
             return
 
         text = format_wa_analysis(ticker, company_name, sector, price_data, snowflake_result, analysts)
         await wa_send_text(phone, _truncate(text))
-
-        # Build navigation buttons based on source
-        if source == "gainers":
-            buttons = [
-                {"type": "reply", "reply": {"id": "back:gainers", "title": "📈 Maiores Altas"}},
-                {"type": "reply", "reply": {"id": "back:menu",    "title": "🏠 Menu Principal"}},
-            ]
-        elif source == "losers":
-            buttons = [
-                {"type": "reply", "reply": {"id": "back:losers", "title": "📉 Maiores Baixas"}},
-                {"type": "reply", "reply": {"id": "back:menu",   "title": "🏠 Menu Principal"}},
-            ]
-        elif source.startswith("sector:"):
-            sector_name = source.split(":", 1)[1]
-            short = SECTOR_SHORT.get(sector_name, sector_name)[:14]
-            sector_id = sector_name.replace(" ", "_")
-            buttons = [
-                {"type": "reply", "reply": {"id": f"back:sector:{sector_id}", "title": f"🔙 {short}"}},
-                {"type": "reply", "reply": {"id": "back:sectors",              "title": "🏢 Setores"}},
-                {"type": "reply", "reply": {"id": "back:menu",                 "title": "🏠 Menu Principal"}},
-            ]
-        else:
-            buttons = [
-                {"type": "reply", "reply": {"id": "menu:ticker", "title": "🔍 Nova Análise"}},
-                {"type": "reply", "reply": {"id": "back:menu",   "title": "🏠 Menu Principal"}},
-            ]
-
-        await wa_send_buttons(phone, "O que deseja fazer agora?", buttons)
+        await _send_main_menu(phone)
 
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro inesperado: {e}")
+        await _send_main_menu(phone)
 
 
 # ---------------------------------------------------------------------------
-# Menu builders
+# Menu builders (numbered text menus)
 # ---------------------------------------------------------------------------
 
 async def _send_main_menu(phone: str) -> None:
-    _set_state(phone, state="idle", analysis_source="")
-    await wa_send_list(
-        phone=phone,
-        header="📊 Radar de Ativos",
-        body="Bem-vindo! Escolha uma opção:",
-        button_label="Ver opções",
-        sections=[{
-            "title": "Menu Principal",
-            "rows": [
-                {"id": "menu:gainers",  "title": "📈 Maiores Altas",    "description": "Ações em alta no dia"},
-                {"id": "menu:losers",   "title": "📉 Maiores Baixas",   "description": "Ações em queda no dia"},
-                {"id": "menu:sectors",  "title": "🏢 Buscar por Setor", "description": "Explore ações por setor"},
-                {"id": "menu:summary",  "title": "📰 Resumo do Dia",    "description": "Principais notícias do mercado"},
-                {"id": "menu:ticker",   "title": "🔍 Analisar Ação",    "description": "Digite o ticker para analisar"},
-            ],
-        }],
+    _set_state(phone, state="main_menu", analysis_source="", options=[], sector="")
+    text = (
+        "📊 *Radar de Ativos*\n\n"
+        "1. 📈 Maiores Altas\n"
+        "2. 📉 Maiores Baixas\n"
+        "3. 🏢 Buscar por Setor\n"
+        "4. 📰 Resumo do Dia\n"
+        "5. 🔍 Analisar Ação\n\n"
+        "Responda com o número da opção."
     )
+    await wa_send_text(phone, text)
 
 
 async def _send_sectors_menu(phone: str) -> None:
-    _set_state(phone, analysis_source="")
-    rows = [
-        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
-        for s in SECTOR_NAMES[:9]
-    ]
-    rows.append({"id": "menu:sectors_page2", "title": "Ver mais setores ›"})
-    await wa_send_list(
-        phone=phone,
-        header="🏢 Setores de Mercado",
-        body="Escolha um setor para ver as principais ações:",
-        button_label="Ver setores",
-        sections=[
-            {"title": "Setores (1-9)", "rows": rows},
-        ],
-    )
-
-
-async def _send_sectors_menu_page2(phone: str) -> None:
-    _set_state(phone, analysis_source="")
-    rows = [
-        {"id": f"sector:{s.replace(' ', '_')}", "title": s[:24]}
-        for s in SECTOR_NAMES[9:]
-    ]
-    rows.append({"id": "back:menu", "title": "🏠 Menu Principal"})
-    await wa_send_list(
-        phone=phone,
-        header="🏢 Setores de Mercado",
-        body="Escolha um setor para ver as principais ações:",
-        button_label="Ver setores",
-        sections=[
-            {"title": "Setores (10-11)", "rows": rows},
-        ],
-    )
+    _set_state(phone, state="sectors_menu", analysis_source="", options=list(SECTOR_NAMES), sector="")
+    lines = ["🏢 *Setores de Mercado*\n"]
+    for i, s in enumerate(SECTOR_NAMES, 1):
+        lines.append(f"{i}. {s}")
+    lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número do setor.")
+    await wa_send_text(phone, "\n".join(lines))
 
 
 async def _send_gainers(phone: str) -> None:
@@ -695,26 +583,17 @@ async def _send_gainers(phone: str) -> None:
             await _send_main_menu(phone)
             return
 
-        rows = []
-        for r in results[:5]:
-            chg = r.get("change_pct")
-            desc = f"${r['price']:.2f}  +{chg:.2f}%" if chg is not None else f"${r['price']:.2f}"
-            rows.append({
-                "id": f"analyze:{r['ticker']}",
-                "title": r["ticker"][:24],
-                "description": desc[:72],
-            })
+        tickers = [r["ticker"] for r in results]
+        _set_state(phone, state="gainers_list", options=tickers)
 
-        await wa_send_list(
-            phone=phone,
-            header="📈 Maiores Altas do Dia",
-            body="Selecione uma ação para analisar:",
-            button_label="Ver ações",
-            sections=[
-                {"title": "Top Altas", "rows": rows},
-                {"title": "Navegação", "rows": [{"id": "back:menu", "title": "🏠 Menu Principal"}]},
-            ],
-        )
+        lines = ["📈 *Maiores Altas do Dia*\n"]
+        for i, r in enumerate(results, 1):
+            chg = r.get("change_pct")
+            chg_str = f"+{chg:.2f}%" if chg is not None else ""
+            lines.append(f"{i}. *{r['ticker']}*  ${r['price']:.2f}  {chg_str}")
+        lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
+        await wa_send_text(phone, "\n".join(lines))
+
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores altas: {e}")
         await _send_main_menu(phone)
@@ -749,26 +628,17 @@ async def _send_losers(phone: str) -> None:
             await _send_main_menu(phone)
             return
 
-        rows = []
-        for r in results[:5]:
-            chg = r.get("change_pct")
-            desc = f"${r['price']:.2f}  {chg:.2f}%" if chg is not None else f"${r['price']:.2f}"
-            rows.append({
-                "id": f"analyze:{r['ticker']}",
-                "title": r["ticker"][:24],
-                "description": desc[:72],
-            })
+        tickers = [r["ticker"] for r in results]
+        _set_state(phone, state="losers_list", options=tickers)
 
-        await wa_send_list(
-            phone=phone,
-            header="📉 Maiores Baixas do Dia",
-            body="Selecione uma ação para analisar:",
-            button_label="Ver ações",
-            sections=[
-                {"title": "Top Baixas", "rows": rows},
-                {"title": "Navegação", "rows": [{"id": "back:menu", "title": "🏠 Menu Principal"}]},
-            ],
-        )
+        lines = ["📉 *Maiores Baixas do Dia*\n"]
+        for i, r in enumerate(results, 1):
+            chg = r.get("change_pct")
+            chg_str = f"{chg:.2f}%" if chg is not None else ""
+            lines.append(f"{i}. *{r['ticker']}*  ${r['price']:.2f}  {chg_str}")
+        lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
+        await wa_send_text(phone, "\n".join(lines))
+
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores baixas: {e}")
         await _send_main_menu(phone)
@@ -814,8 +684,11 @@ async def _send_sector_stocks(phone: str, sector_name: str) -> None:
             await _send_sectors_menu(phone)
             return
 
-        rows = []
-        for r in top:
+        stock_tickers = [r["ticker"] for r in top]
+        _set_state(phone, state="sector_stocks", options=stock_tickers, sector=normalized)
+
+        lines = [f"🏢 *{normalized}*\n"]
+        for i, r in enumerate(top, 1):
             chg = r.get("change_pct")
             price = r.get("price")
             if price and chg is not None:
@@ -825,26 +698,17 @@ async def _send_sector_stocks(phone: str, sector_name: str) -> None:
                 desc = f"${price:.2f}"
             else:
                 desc = ""
-            rows.append({
-                "id": f"analyze:{r['ticker']}",
-                "title": r["ticker"][:24],
-                "description": desc[:72],
-            })
+            lines.append(f"{i}. *{r['ticker']}*  {desc}")
+        lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
+        await wa_send_text(phone, "\n".join(lines))
 
-        await wa_send_list(
-            phone=phone,
-            header=f"🏢 {normalized}",
-            body="Selecione uma ação para analisar:",
-            button_label="Ver ações",
-            sections=[{"title": "Principais Ações", "rows": rows}],
-        )
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar setor: {e}")
         await _send_main_menu(phone)
 
 
 async def _send_summary(phone: str) -> None:
-    from main import _fetch_gurufocus_body, _parse_stock_news  # lazy import avoids circular dep at module load
+    from main import _fetch_gurufocus_body, _parse_stock_news
     from services.claude_service import translate_news_items
 
     await wa_send_text(phone, "⏳ Buscando resumo do dia...")
@@ -875,11 +739,8 @@ async def _send_summary(phone: str) -> None:
             if chunk_lines:
                 await wa_send_text(phone, header + "\n\n" + "\n\n".join(chunk_lines))
 
-        await wa_send_buttons(
-            phone,
-            "O que deseja fazer?",
-            [{"type": "reply", "reply": {"id": "back:menu", "title": "🏠 Menu Principal"}}],
-        )
+        await _send_main_menu(phone)
+
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar resumo: {e}")
         await _send_main_menu(phone)
@@ -889,18 +750,15 @@ async def _send_summary(phone: str) -> None:
 # Main message dispatcher
 # ---------------------------------------------------------------------------
 
-async def process_wa_message(phone: str, message: dict) -> None:
-    """Entry point for incoming WhatsApp messages."""
-    msg_type = message.get("type")
-    state = _get_state(phone)
+async def process_wa_message(phone: str, text: str) -> None:
+    """Entry point for incoming WhatsApp messages.
 
-    # Admin commands bypass the access check so the owner can manage users
-    # even when their own trial/subscription has expired.
-    if msg_type == "text":
-        text = message.get("text", {}).get("body", "").strip()
-
-        if await _wa_handle_admin(phone, text):
-            return
+    phone: bare phone number (digits only, no @c.us or +)
+    text:  message body text
+    """
+    # Admin commands bypass the access check
+    if await _wa_handle_admin(phone, text):
+        return
 
     allowed, status = _wa_check_access(phone)
     if not allowed:
@@ -916,92 +774,77 @@ async def process_wa_message(phone: str, message: dict) -> None:
         )
         return
 
-    if msg_type == "text":
-        if state.get("state") == "awaiting_ticker":
-            ticker = text.upper()
-            if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
-                await wa_send_text(phone, "⚠️ Digite um ticker válido (ex: AAPL, MSFT, NVDA).")
-                return
-            _set_state(phone, state="idle")
-            await _do_wa_analysis(phone, ticker)
-        else:
-            await _send_main_menu(phone)
+    state = _get_state(phone)
+    current_state = state.get("state", "idle")
+    text_stripped = text.strip()
+    text_lower = text_stripped.lower()
 
-    elif msg_type == "interactive":
-        interactive = message.get("interactive", {})
-        itype = interactive.get("type")
-
-        if itype == "list_reply":
-            item_id = interactive.get("list_reply", {}).get("id", "")
-            await _handle_list_reply(phone, item_id)
-        elif itype == "button_reply":
-            btn_id = interactive.get("button_reply", {}).get("id", "")
-            await _handle_button_reply(phone, btn_id)
-        else:
-            await _send_main_menu(phone)
-
-    else:
+    # "0", "menu" or similar always go back to main menu (except when waiting for ticker)
+    if current_state != "awaiting_ticker" and text_lower in ("0", "menu", "inicio", "início", "voltar"):
         await _send_main_menu(phone)
+        return
 
-
-async def _handle_list_reply(phone: str, item_id: str) -> None:
-    if item_id == "menu:gainers":
-        await _send_gainers(phone)
-
-    elif item_id == "menu:losers":
-        await _send_losers(phone)
-
-    elif item_id == "menu:sectors":
-        await _send_sectors_menu(phone)
-
-    elif item_id == "menu:sectors_page2":
-        await _send_sectors_menu_page2(phone)
-
-    elif item_id == "menu:summary":
-        await _send_summary(phone)
-
-    elif item_id == "menu:ticker":
-        _set_state(phone, state="awaiting_ticker", analysis_source="")
-        await wa_send_text(
-            phone,
-            "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n_Exemplos: AAPL, MSFT, NVDA, KLAC_",
-        )
-
-    elif item_id.startswith("sector:"):
-        sector_name = item_id.split(":", 1)[1].replace("_", " ")
-        await _send_sector_stocks(phone, sector_name)
-
-    elif item_id.startswith("analyze:"):
-        ticker = item_id.split(":", 1)[1].upper()
+    if current_state == "awaiting_ticker":
+        ticker = text_stripped.upper()
+        if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
+            await wa_send_text(phone, "⚠️ Digite um ticker válido (ex: AAPL, MSFT, NVDA) ou envie *menu* para voltar.")
+            return
+        _set_state(phone, state="idle")
         await _do_wa_analysis(phone, ticker)
+        return
 
-    else:
-        await _send_main_menu(phone)
+    if current_state == "main_menu":
+        if text_stripped == "1":
+            await _send_gainers(phone)
+        elif text_stripped == "2":
+            await _send_losers(phone)
+        elif text_stripped == "3":
+            await _send_sectors_menu(phone)
+        elif text_stripped == "4":
+            await _send_summary(phone)
+        elif text_stripped == "5":
+            _set_state(phone, state="awaiting_ticker", analysis_source="")
+            await wa_send_text(phone, "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n_Exemplos: AAPL, MSFT, NVDA, KLAC_\n\nOu envie *menu* para voltar.")
+        else:
+            await _send_main_menu(phone)
+        return
 
-
-async def _handle_button_reply(phone: str, btn_id: str) -> None:
-    if btn_id == "back:menu":
-        await _send_main_menu(phone)
-
-    elif btn_id == "back:gainers":
-        await _send_gainers(phone)
-
-    elif btn_id == "back:losers":
-        await _send_losers(phone)
-
-    elif btn_id == "back:sectors":
+    if current_state == "sectors_menu":
+        options = state.get("options", [])
+        if text_stripped.isdigit():
+            idx = int(text_stripped) - 1
+            if 0 <= idx < len(options):
+                await _send_sector_stocks(phone, options[idx])
+                return
         await _send_sectors_menu(phone)
+        return
 
-    elif btn_id.startswith("back:sector:"):
-        sector_name = btn_id.split(":", 2)[2].replace("_", " ")
-        await _send_sector_stocks(phone, sector_name)
+    if current_state in ("gainers_list", "losers_list"):
+        options = state.get("options", [])
+        if text_stripped.isdigit():
+            idx = int(text_stripped) - 1
+            if 0 <= idx < len(options):
+                await _do_wa_analysis(phone, options[idx])
+                return
+        if current_state == "gainers_list":
+            await _send_gainers(phone)
+        else:
+            await _send_losers(phone)
+        return
 
-    elif btn_id == "menu:ticker":
-        _set_state(phone, state="awaiting_ticker", analysis_source="")
-        await wa_send_text(
-            phone,
-            "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n_Exemplos: AAPL, MSFT, NVDA, KLAC_",
-        )
+    if current_state == "sector_stocks":
+        options = state.get("options", [])
+        if text_stripped.isdigit():
+            idx = int(text_stripped) - 1
+            if 0 <= idx < len(options):
+                await _do_wa_analysis(phone, options[idx])
+                return
+        sector = state.get("sector", "")
+        if sector:
+            await _send_sector_stocks(phone, sector)
+        else:
+            await _send_main_menu(phone)
+        return
 
-    else:
-        await _send_main_menu(phone)
+    # Default: show main menu
+    await _send_main_menu(phone)
