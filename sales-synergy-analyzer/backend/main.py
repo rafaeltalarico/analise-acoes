@@ -1665,7 +1665,7 @@ async def _channel_post_movers(bot) -> None:
             sign = "+" if pct >= 0 else ""
             lines.append(f"<b>{r['ticker']}</b>  ${r['price']:.2f}  {sign}{pct:.2f}%")
         lines.append(_CHANNEL_CTA)
-        await bot.send_message(chat_id=channel, text="\n".join(lines), parse_mode=ParseMode.HTML)
+        await bot.send_message(chat_id=channel, text="\n".join(lines), parse_mode=ParseMode.HTML, protect_content=True)
     except Exception as e:
         print(f"[canal] Erro ao postar movers: {e}", flush=True)
 
@@ -1709,7 +1709,7 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
             chunks.append(last)
 
         for chunk in chunks:
-            await bot.send_message(chat_id=channel, text=chunk, parse_mode=ParseMode.HTML)
+            await bot.send_message(chat_id=channel, text=chunk, parse_mode=ParseMode.HTML, protect_content=True)
     except Exception as e:
         print(f"[canal] Erro ao postar notícias: {e}", flush=True)
 
@@ -1769,7 +1769,7 @@ async def lifespan(app: FastAPI):
         _tg_app = (
             Application.builder()
             .token(token)
-            .defaults(Defaults(protect_content=True))
+            .defaults(Defaults(protect_content=False))
             .updater(None)
             .build()
         )
