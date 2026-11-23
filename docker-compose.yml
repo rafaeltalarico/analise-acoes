@@ -13,8 +13,8 @@ services:
   waha:
     image: devlikeapro/waha
     restart: unless-stopped
-    expose:
-      - "3000"
+    ports:
+      - "127.0.0.1:3000:3000"
     volumes:
       - waha_sessions:/app/.sessions
     environment:
