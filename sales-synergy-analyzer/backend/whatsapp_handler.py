@@ -685,7 +685,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
             )
         except Exception as e:
             await wa_send_text(phone, f"❌ Erro na análise de *{ticker}*: {e}")
-            await _send_main_menu(phone)
+            await _send_after_analysis(phone)
             return
 
         stock = yf.Ticker(ticker)
@@ -699,7 +699,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                     f"Verifique se o símbolo está correto.\n"
                     f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
                 )
-                await _send_main_menu(phone)
+                await _send_after_analysis(phone)
                 return
 
             company_name = info.get("longName") or info.get("shortName", ticker)
@@ -724,7 +724,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                 f"Verifique o símbolo ou tente novamente.\n"
                 f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
             )
-            await _send_main_menu(phone)
+            await _send_after_analysis(phone)
             return
 
         try:
@@ -736,16 +736,43 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
 
         text = format_wa_analysis(ticker, company_name, sector, price_data, snowflake_result, analysts, earnings)
         await wa_send_text(phone, _truncate(text))
-        await _send_main_menu(phone)
+        await _send_after_analysis(phone)
 
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro inesperado: {e}")
-        await _send_main_menu(phone)
+        await _send_after_analysis(phone)
 
 
 # ---------------------------------------------------------------------------
 # Menu builders (numbered text menus)
 # ---------------------------------------------------------------------------
+
+_ASK_TICKER_TEXT = (
+    "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n"
+    "_Exemplos: AAPL, MSFT, NVDA, KLAC_\n\nOu envie *menu* para voltar."
+)
+_LIST_LABELS = {"gainers_list": "Maiores Altas", "losers_list": "Maiores Baixas"}
+
+
+def _can_go_back(state: dict) -> bool:
+    return bool(state.get("list_state") and state.get("menu_text"))
+
+
+def _after_analysis_text(phone: str) -> str:
+    st = _get_state(phone)
+    if _can_go_back(st):
+        back = st["list_state"]
+        label = f"o setor {st.get('sector')}" if back == "sector_stocks" else _LIST_LABELS.get(back, "a lista")
+        first = f"1. 🔙 Voltar para {label}"
+    else:
+        first = "1. 🔍 Analisar outra ação"
+    return f"O que deseja fazer agora?\n\n{first}\n0. 🏠 Menu Principal\n\nResponda com o número da opção."
+
+
+async def _send_after_analysis(phone: str) -> None:
+    _set_state(phone, state="after_analysis")
+    await wa_send_text(phone, _after_analysis_text(phone))
+
 
 async def _send_welcome(phone: str) -> None:
     await _send_main_menu(
@@ -1030,8 +1057,21 @@ async def _process_wa_message(phone: str, text: str) -> None:
         if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
             await wa_send_text(phone, "⚠️ Digite um ticker válido (ex: AAPL, MSFT, NVDA) ou envie *menu* para voltar.")
             return
-        _set_state(phone, state="idle")
+        _set_state(phone, state="idle", list_state="")
         await _do_wa_analysis(phone, ticker)
+        return
+
+    if current_state == "after_analysis":
+        if text_stripped == "1":
+            if _can_go_back(state):
+                _set_state(phone, state=state["list_state"])
+                await wa_send_text(phone, state["menu_text"])
+            else:
+                _set_state(phone, state="awaiting_ticker", analysis_source="")
+                await wa_send_text(phone, _ASK_TICKER_TEXT)
+            return
+        await wa_send_text(phone, "⚠️ Opção inválida. Responda com *1* ou *0* para o menu principal.")
+        await wa_send_text(phone, _after_analysis_text(phone))
         return
 
     if current_state == "main_menu":
@@ -1045,7 +1085,7 @@ async def _process_wa_message(phone: str, text: str) -> None:
             await _send_summary(phone)
         elif text_stripped == "5":
             _set_state(phone, state="awaiting_ticker", analysis_source="")
-            await wa_send_text(phone, "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n_Exemplos: AAPL, MSFT, NVDA, KLAC_\n\nOu envie *menu* para voltar.")
+            await wa_send_text(phone, _ASK_TICKER_TEXT)
         else:
             await wa_send_text(phone, "⚠️ Opção inválida. Responda com um número de 1 a 5.")
             await _send_main_menu(phone)
@@ -1065,6 +1105,7 @@ async def _process_wa_message(phone: str, text: str) -> None:
         options = state.get("options", [])
         idx = _choice(text_stripped, len(options))
         if idx is not None:
+            _set_state(phone, list_state=current_state)
             await _do_wa_analysis(phone, options[idx])
             return
         await _warn_invalid(phone, len(options))
