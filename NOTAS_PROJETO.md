@@ -1,6 +1,6 @@
 # Notas do projeto — Radar de Ativos
 
-Última atualização: 23/11/2026
+Última atualização: 02/12/2026
 
 ## Servidor e acesso
 
@@ -17,7 +17,7 @@
 |---|---|
 | `versao_prod_telegram` | **Produção atual no servidor.** Bot e canal do Telegram. Sem código de WhatsApp. |
 | `versao_whatsapp` | Bot do WhatsApp pela API oficial da Meta. Parou de funcionar (webhook da Meta desconfigurado). |
-| `versao_whatsapp_uazapi` | Migração do WhatsApp. Hoje tem o código do WAHA, que foi abandonado. Vai receber a uazapi. |
+| `versao_whatsapp_uazapi` | WhatsApp pela **uazapi** (código pronto e testado, falta implantar e conectar). Inclui também todo o código do Telegram, com as correções da produção. |
 
 Cada branch tem um `docker-compose.yml` diferente. Trocar de branch no servidor muda quais containers existem.
 
@@ -66,16 +66,19 @@ docker compose up -d --build
 
 ## Pendências
 
-1. **Integração com a uazapi** (próxima tarefa):
-   - Servidor da uazapi: `https://free.uazapi.com`
-   - Documentação: `https://docs.uazapi.com/`
-   - O ambiente de desenvolvimento não resolve esses domínios, então eu não consigo ler a documentação. Duas saídas: liberar `docs.uazapi.com` e `free.uazapi.com` nas configurações de rede do ambiente, ou colar da documentação (1) o endpoint e o JSON de enviar texto com o header do token, (2) como configurar o webhook, (3) um exemplo do JSON de mensagem recebida.
-   - Perguntas em aberto: a instância já foi criada e o número conectado? O servidor "free" tem limite ou expiração? A uazapi usa o protocolo não oficial do WhatsApp Web (risco de banimento do número)?
-   - Não colar o token da instância no chat. Ele vai no `.env` do servidor.
-   - O que muda no código: só a camada de envio (`wa_send_text` em `whatsapp_handler.py`) e o webhook em `main.py` (`/webhook/whatsapp`). Os menus numerados, o controle de acesso e as análises não dependem da API.
-   - Remover o serviço `waha` do `docker-compose.yml` da `versao_whatsapp_uazapi` e as variáveis `WAHA_*` do `.env` do servidor.
-   - Estado do código na branch: `whatsapp_handler.py` já tem menus numerados em texto (sem listas interativas) e `process_wa_message(phone, text)`. As chamadas ao WAHA (`/api/sendText`, header `X-Api-Key`, `chatId` com `@c.us`) são o que será trocado.
-2. Aplicar a correção de "Message is too long" na `versao_whatsapp`/`versao_whatsapp_uazapi` (hoje só existe na `versao_prod_telegram`).
+1. **Implantar a uazapi no servidor** (código pronto na `versao_whatsapp_uazapi`):
+   - Passos no servidor (`root@169.58.200.239`, pasta `/opt/analise-acoes`):
+     1. `git stash && git checkout versao_whatsapp_uazapi && git pull origin versao_whatsapp_uazapi && git stash pop` (o `stash` preserva o domínio no `nginx.conf`).
+     2. Acrescentar ao `.env` (o token fica só no servidor, nunca no chat): `UAZAPI_URL=https://free.uazapi.com`, `UAZAPI_TOKEN=...` (token da instância), `WHATSAPP_OWNER_PHONE=5585...` (dono, só dígitos). Modelo em `.env.example`.
+     3. `docker compose up -d --build --remove-orphans` (remove o container `waha` que sobrou). Nos logs deve aparecer `[whatsapp] Webhook configurado: https://radar-ativos.duckdns.org/webhook/whatsapp`.
+     4. Mandar `/grupos` para o número do bot, a partir do número do dono: o bot lista os grupos com o JID (termina em `@g.us`). Copiar o do grupo para `WHATSAPP_GROUP_ID` no `.env` e rodar `docker compose up -d`.
+   - Como funciona agora: conversa individual com menus numerados (1 a 5, 0 volta); o grupo recebe as mesmas postagens do canal do Telegram (10h30, 12h00 e 20h30 BRT, sem fins de semana e feriados). O envio vai para `{UAZAPI_URL}/send/text` com o header `token`; a mensagem recebida chega em `/webhook/whatsapp` (evento `messages`).
+   - O webhook é registrado sozinho na subida do container (`POST /webhook`, ignora mensagens da própria API, da própria conta e de grupos). O token do payload é conferido contra `UAZAPI_TOKEN`.
+   - A documentação da uazapi só é acessível se `docs.uazapi.com` e `free.uazapi.com` estiverem liberados na rede do ambiente (já liberados). Texto completo em `https://docs.uazapi.com/llms-full.txt`.
+   - Em dúvida: o grupo hoje só recebe as postagens agendadas. Responder a comandos dentro do grupo não foi implementado.
+   - Risco a lembrar: a uazapi usa o protocolo não oficial do WhatsApp Web, então existe risco de banimento do número. Por isso o número foi "esquentado" e as postagens do grupo saem com 1,5 s de intervalo.
+   - O serviço `waha` e as variáveis `WAHA_*` foram removidos do código; apagar as linhas `WAHA_*` do `.env` do servidor.
+2. ~~Aplicar a correção de "Message is too long" na `versao_whatsapp_uazapi`~~ (feito em 02/12/2026, junto com a liberação de cópia).
 3. Decidir se o domínio real entra no repositório (`nginx.conf`) para não depender do `sed` manual.
 4. Conferir em cerca de 60 dias se a renovação automática do certificado funcionou (`certbot renew --dry-run`).
 

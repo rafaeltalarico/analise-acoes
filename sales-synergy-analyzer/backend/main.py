@@ -1,5 +1,6 @@
 import asyncio
 import email as email_lib
+import hmac
 import imaplib
 import os
 import re
@@ -40,7 +41,14 @@ AV_BASE = "https://www.alphavantage.co/query"
 
 from services.snowflake_service import get_snowflake_analysis, get_peers, get_fallback_peers
 from services.claude_service import translate_news_items
-from whatsapp_handler import wa_db_init, process_wa_message
+from whatsapp_handler import (
+    wa_db_init,
+    process_wa_message,
+    parse_uazapi_message,
+    wa_configure_webhook,
+    wa_post_movers,
+    wa_post_news,
+)
 
 STEP_TIMEOUT = 30
 
@@ -1671,20 +1679,39 @@ async def _channel_post_movers(bot) -> None:
         print(f"[canal] Erro ao postar movers: {e}", flush=True)
 
 
+_news_cache: dict = {}
+
+
+async def _get_translated_news(expected_keyword: str) -> tuple[str, list[str]]:
+    """Busca o email do GuruFocus e devolve (assunto, notícias traduzidas).
+
+    Devolve lista vazia se o assunto não contém expected_keyword. O resultado é
+    reaproveitado entre o canal do Telegram e o grupo do WhatsApp para traduzir só uma vez.
+    """
+    subject, body = await asyncio.to_thread(_fetch_gurufocus_body)
+    if expected_keyword not in subject:
+        print(f"[canal] Email '{subject}' não contém '{expected_keyword}' — pulando notícias.", flush=True)
+        return subject, []
+    key = (subject, hash(body))
+    if _news_cache.get("key") == key:
+        return subject, _news_cache["news"]
+    news = _parse_stock_news(body)
+    if news:
+        news = await translate_news_items(news)
+        news = [item if len(item) <= 500 else item[:497] + "…" for item in news]
+    _news_cache.update(key=key, news=news)
+    return subject, news
+
+
 async def _channel_post_news(bot, expected_keyword: str) -> None:
     """Posts news if the email subject contains expected_keyword ('First Look' or 'Market Today')."""
     channel = os.getenv("TELEGRAM_CHANNEL_ID", "")
     if not channel:
         return
     try:
-        subject, body = await asyncio.to_thread(_fetch_gurufocus_body)
-        if expected_keyword not in subject:
-            print(f"[canal] Email '{subject}' não contém '{expected_keyword}' — pulando notícias.", flush=True)
-            return
-        news = _parse_stock_news(body)
+        subject, news = await _get_translated_news(expected_keyword)
         if not news:
             return
-        news = await translate_news_items(news)
 
         if "First Look" in subject:
             header = "🌅 <b>FIRST LOOK — Resumo da Manhã</b>"
@@ -1696,9 +1723,10 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
         items = [f"{i}. {item}" for i, item in enumerate(news, 1)]
         chunks: list[str] = []
         current: list[str] = []
+        limit = _MAX_MSG - len(_CHANNEL_CTA)
         for item in items:
             candidate = f"{header}\n\n" + "\n\n".join(current + [item])
-            if len(candidate) > _MAX_MSG and current:
+            if len(candidate) > limit and current:
                 chunks.append(f"{header}\n\n" + "\n\n".join(current))
                 current = [item]
             else:
@@ -1711,6 +1739,19 @@ async def _channel_post_news(bot, expected_keyword: str) -> None:
             await bot.send_message(chat_id=channel, text=chunk, parse_mode=ParseMode.HTML)
     except Exception as e:
         print(f"[canal] Erro ao postar notícias: {e}", flush=True)
+
+
+async def _whatsapp_group_post(news_keyword: Optional[str]) -> None:
+    """Posta no grupo do WhatsApp (se WHATSAPP_GROUP_ID estiver configurado); falhas não afetam o canal."""
+    if not os.getenv("WHATSAPP_GROUP_ID", "").strip():
+        return
+    try:
+        if news_keyword:
+            await wa_post_news(news_keyword)
+        await wa_post_movers()
+        print("[grupo] Postagem no WhatsApp concluída.", flush=True)
+    except Exception as e:
+        print(f"[grupo] Erro ao postar no WhatsApp: {e}", flush=True)
 
 
 _br_holidays = holidays.Brazil()
@@ -1734,6 +1775,7 @@ async def job_morning(context: ContextTypes.DEFAULT_TYPE) -> None:
     print("[canal] Job manhã iniciado.", flush=True)
     await _channel_post_news(context.bot, "First Look")
     await _channel_post_movers(context.bot)
+    await _whatsapp_group_post("First Look")
 
 
 async def job_midday(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1743,6 +1785,7 @@ async def job_midday(context: ContextTypes.DEFAULT_TYPE) -> None:
         return
     print("[canal] Job meio-dia iniciado.", flush=True)
     await _channel_post_movers(context.bot)
+    await _whatsapp_group_post(None)
 
 
 async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -1753,6 +1796,7 @@ async def job_evening(context: ContextTypes.DEFAULT_TYPE) -> None:
     print("[canal] Job tarde iniciado.", flush=True)
     await _channel_post_news(context.bot, "Market Today")
     await _channel_post_movers(context.bot)
+    await _whatsapp_group_post("Market Today")
 
 
 # ---------------------------------------------------------------------------
@@ -1764,12 +1808,13 @@ async def lifespan(app: FastAPI):
     global _tg_app
     _db_init()
     wa_db_init()
+    await wa_configure_webhook()
     token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     if token:
         _tg_app = (
             Application.builder()
             .token(token)
-            .defaults(Defaults(protect_content=True))
+            .defaults(Defaults(protect_content=False))
             .updater(None)
             .build()
         )
@@ -1790,7 +1835,7 @@ async def lifespan(app: FastAPI):
         _tg_app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_text))
 
         # Scheduled channel jobs (BRT = UTC-3)
-        if os.getenv("TELEGRAM_CHANNEL_ID", ""):
+        if os.getenv("TELEGRAM_CHANNEL_ID", "") or os.getenv("WHATSAPP_GROUP_ID", "").strip():
             _tg_app.job_queue.run_daily(job_morning, time=dt_time(13, 30, tzinfo=timezone.utc))  # 10h30 BRT
             _tg_app.job_queue.run_daily(job_midday,  time=dt_time(15,  0, tzinfo=timezone.utc))  # 12h00 BRT
             _tg_app.job_queue.run_daily(job_evening, time=dt_time(23, 30, tzinfo=timezone.utc))  # 20h30 BRT
@@ -2097,35 +2142,23 @@ async def market_summary():
 
 
 # ---------------------------------------------------------------------------
-# WhatsApp webhook (WAHA)
+# WhatsApp webhook (uazapi)
 # ---------------------------------------------------------------------------
 
 @app.post("/webhook/whatsapp")
 async def whatsapp_webhook(request: Request):
-    """Receives incoming WhatsApp messages from WAHA."""
-    data = await request.json()
+    """Receives incoming WhatsApp messages from uazapi. Always answers 200 immediately."""
     try:
-        event = data.get("event")
-        if event != "message":
+        data = await request.json()
+        expected = os.getenv("UAZAPI_TOKEN", "")
+        if expected and not hmac.compare_digest(str(data.get("token", "")), expected):
+            print("[whatsapp] Webhook com token diferente do configurado — ignorado.", flush=True)
             return {"status": "ok"}
-        payload = data.get("payload", {})
-        from_field = payload.get("from", "")
-        body = payload.get("body", "")
-        # Ignore group messages and status updates
-        if not from_field or from_field.endswith("@g.us") or not body:
-            return {"status": "ok"}
-        # Strip WAHA suffix to get bare phone number
-        phone = (
-            from_field
-            .replace("@c.us", "")
-            .replace("@s.whatsapp.net", "")
-            .replace("+", "")
-            .strip()
-        )
-        if phone:
-            asyncio.create_task(process_wa_message(phone, body))
+        msg = parse_uazapi_message(data)
+        if msg:
+            asyncio.create_task(process_wa_message(msg["phone"], msg["text"], msg["jid"]))
     except Exception as e:
-        print(f"[whatsapp] Erro ao processar mensagem: {e}", flush=True)
+        print(f"[whatsapp] Erro ao processar webhook: {e}", flush=True)
     return {"status": "ok"}
 
 

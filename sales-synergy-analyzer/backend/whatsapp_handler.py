@@ -1,10 +1,11 @@
 """
-WhatsApp bot handler using WAHA (WhatsApp HTTP API, self-hosted).
+WhatsApp bot handler using uazapi (https://docs.uazapi.com).
 """
 import asyncio
 import os
 import re
 import sqlite3
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -44,7 +45,7 @@ SECTOR_NORMALIZE = {
 
 def _get_state(phone: str) -> dict:
     if phone not in _WA_STATE:
-        _WA_STATE[phone] = {"state": "idle", "analysis_source": "", "options": [], "sector": ""}
+        _WA_STATE[phone] = {"state": "idle", "analysis_source": "", "options": [], "sector": "", "jid": ""}
     return _WA_STATE[phone]
 
 
@@ -234,6 +235,9 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
             lines.append(f"{status} +{u['phone']}")
         await wa_send_text(phone, "\n".join(lines))
         return True
+    if cmd in ("/grupos", "grupos"):
+        await _wa_list_groups(phone)
+        return True
     if cmd.startswith("/liberar ") or cmd.startswith("liberar "):
         parts = text.strip().split()
         if len(parts) >= 2:
@@ -250,47 +254,198 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# WAHA API helpers
+# uazapi helpers
 # ---------------------------------------------------------------------------
 
-def _waha_url() -> str:
-    return os.getenv("WAHA_URL", "http://waha:3000")
+_SEEN_MESSAGE_IDS: "OrderedDict[str, None]" = OrderedDict()
+_SEEN_MAX = 1000
+_GROUP_SEND_DELAY = 1.5
 
 
-def _waha_headers() -> dict:
-    headers = {"Content-Type": "application/json"}
-    api_key = os.getenv("WAHA_API_KEY", "")
-    if api_key:
-        headers["X-Api-Key"] = api_key
-    return headers
+def _uaz_url() -> str:
+    return os.getenv("UAZAPI_URL", "").rstrip("/")
 
 
-def _waha_chat_id(phone: str) -> str:
-    """Convert bare phone number to WAHA chatId format."""
-    phone = phone.replace("+", "").replace(" ", "").strip()
-    if phone.endswith("@c.us") or phone.endswith("@g.us"):
-        return phone
-    return f"{phone}@c.us"
+def _uaz_token() -> str:
+    return os.getenv("UAZAPI_TOKEN", "")
 
 
-async def _waha_post(endpoint: str, payload: dict) -> None:
-    if os.getenv("WHATSAPP_ENV", "prod").lower() == "local":
+def _is_local() -> bool:
+    return os.getenv("WHATSAPP_ENV", "prod").lower() == "local"
+
+
+async def _uaz_post(endpoint: str, payload: dict) -> dict:
+    if _is_local():
         print(f"[whatsapp:LOCAL] {endpoint} -> {payload}", flush=True)
-        return
-    url = f"{_waha_url()}{endpoint}"
+        return {}
+    url = f"{_uaz_url()}{endpoint}"
+    headers = {"Content-Type": "application/json", "token": _uaz_token()}
     async with httpx.AsyncClient(timeout=30) as client:
-        resp = await client.post(url, headers=_waha_headers(), json=payload)
+        resp = await client.post(url, headers=headers, json=payload)
         if not resp.is_success:
-            print(f"[whatsapp] WAHA error {resp.status_code}: {resp.text}", flush=True)
+            print(f"[whatsapp] uazapi {endpoint} erro {resp.status_code}: {resp.text[:300]}", flush=True)
         resp.raise_for_status()
+        try:
+            return resp.json()
+        except Exception:
+            return {}
+
+
+def _target(phone: str) -> str:
+    """JID salvo do chat (valor opaco, conforme a doc da uazapi) ou o próprio identificador."""
+    if "@" in phone:
+        return phone
+    return _WA_STATE.get(phone, {}).get("jid") or phone
 
 
 async def wa_send_text(phone: str, text: str) -> None:
-    await _waha_post("/api/sendText", {
-        "chatId": _waha_chat_id(phone),
-        "text": text[:4096],
-        "session": "default",
-    })
+    await _uaz_post("/send/text", {"number": _target(phone), "text": text[:4096]})
+
+
+def _jid_digits(jid: str) -> str:
+    return jid.split("@")[0].split(":")[0].replace("+", "").strip()
+
+
+def parse_uazapi_message(data: dict) -> Optional[dict]:
+    """Extrai {phone, jid, text} de um evento 'messages' da uazapi, ou None se deve ser ignorado."""
+    if not isinstance(data, dict) or data.get("EventType") != "messages":
+        return None
+    msg = data.get("message")
+    if not isinstance(msg, dict):
+        return None
+    if msg.get("fromMe") or msg.get("wasSentByApi"):
+        return None
+    chatid = msg.get("chatid") or ""
+    if not chatid or msg.get("isGroup") or chatid.endswith("@g.us"):
+        return None
+    text = msg.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
+    msg_id = str(msg.get("messageid") or msg.get("id") or "")
+    if msg_id:
+        if msg_id in _SEEN_MESSAGE_IDS:
+            return None
+        _SEEN_MESSAGE_IDS[msg_id] = None
+        while len(_SEEN_MESSAGE_IDS) > _SEEN_MAX:
+            _SEEN_MESSAGE_IDS.popitem(last=False)
+    sender_pn = msg.get("sender_pn")
+    phone = _jid_digits(sender_pn if isinstance(sender_pn, str) and sender_pn else chatid)
+    if not phone:
+        return None
+    return {"phone": phone, "jid": chatid, "text": text}
+
+
+async def wa_configure_webhook() -> None:
+    """Registra na uazapi o webhook de mensagens recebidas (idempotente)."""
+    base, token = _uaz_url(), _uaz_token()
+    hook = os.getenv("WHATSAPP_WEBHOOK_URL", "").strip()
+    if not hook:
+        tg = os.getenv("TELEGRAM_WEBHOOK_URL", "").rstrip("/")
+        hook = f"{tg}/webhook/whatsapp" if tg else ""
+    if not (base and token and hook) or _is_local():
+        print("[whatsapp] uazapi não configurada (UAZAPI_URL/UAZAPI_TOKEN) — WhatsApp desativado.", flush=True)
+        return
+    try:
+        await _uaz_post("/webhook", {
+            "enabled": True,
+            "url": hook,
+            "events": ["messages"],
+            "excludeMessages": ["wasSentByApi", "fromMeYes", "isGroupYes"],
+        })
+        print(f"[whatsapp] Webhook configurado: {hook}", flush=True)
+    except Exception as e:
+        print(f"[whatsapp] Falha ao configurar webhook: {e}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# Grupo do WhatsApp — postagens agendadas
+# ---------------------------------------------------------------------------
+
+def _wa_group() -> str:
+    return os.getenv("WHATSAPP_GROUP_ID", "").strip()
+
+
+def _group_cta() -> str:
+    cta = os.getenv("WHATSAPP_GROUP_CTA", "🤖 Análise completa no Telegram: https://t.me/RadarDeAtivosBot")
+    return f"\n\n{cta}" if cta else ""
+
+
+async def wa_post_movers() -> None:
+    group = _wa_group()
+    if not group:
+        return
+    from main import _yf_screen_movers  # lazy import avoids circular dep at module load
+    gainers, losers = await asyncio.gather(
+        asyncio.to_thread(_yf_screen_movers, "gainers", 5),
+        asyncio.to_thread(_yf_screen_movers, "losers", 5),
+    )
+    lines = ["🔥 *MAIORES ALTAS DO DIA*", ""]
+    for r in gainers or []:
+        pct = r.get("change_pct") or 0
+        sign = "+" if pct >= 0 else ""
+        lines.append(f"*{r['ticker']}*  ${r['price']:.2f}  {sign}{pct:.2f}%")
+    lines += ["", "📉 *MAIORES BAIXAS DO DIA*", ""]
+    for r in losers or []:
+        pct = r.get("change_pct") or 0
+        sign = "+" if pct >= 0 else ""
+        lines.append(f"*{r['ticker']}*  ${r['price']:.2f}  {sign}{pct:.2f}%")
+    await wa_send_text(group, "\n".join(lines) + _group_cta())
+
+
+def _wa_news_chunks(header: str, news: list[str], suffix: str = "", limit: int = 4000) -> list[str]:
+    items = [f"{i}. {item}" for i, item in enumerate(news, 1)]
+    limit -= len(suffix)
+    chunks: list[str] = []
+    current: list[str] = []
+    for item in items:
+        candidate = header + "\n\n" + "\n\n".join(current + [item])
+        if len(candidate) > limit and current:
+            chunks.append(header + "\n\n" + "\n\n".join(current))
+            current = [item]
+        else:
+            current.append(item)
+    if current:
+        chunks.append(header + "\n\n" + "\n\n".join(current) + suffix)
+    return chunks
+
+
+def _wa_news_header(subject: str) -> str:
+    if "First Look" in subject:
+        return "*🌅 FIRST LOOK — Resumo da Manhã*"
+    if "Market Today" in subject:
+        return "*🌙 MARKET TODAY — Resumo do Dia*"
+    return "*📰 RESUMO DO DIA*"
+
+
+async def wa_post_news(expected_keyword: str) -> None:
+    group = _wa_group()
+    if not group:
+        return
+    from main import _get_translated_news  # lazy import avoids circular dep at module load
+    subject, news = await _get_translated_news(expected_keyword)
+    if not news:
+        return
+    chunks = _wa_news_chunks(_wa_news_header(subject), news, suffix=_group_cta())
+    for i, chunk in enumerate(chunks):
+        if i:
+            await asyncio.sleep(_GROUP_SEND_DELAY)
+        await wa_send_text(group, chunk)
+
+
+async def _wa_list_groups(phone: str) -> None:
+    try:
+        data = await _uaz_post("/group/list", {"limit": 50, "offset": 0, "noParticipants": True})
+        groups = data.get("groups") or []
+        if not groups:
+            await wa_send_text(phone, "Nenhum grupo encontrado nesta instância.")
+            return
+        lines = [f"👥 *Grupos ({len(groups)})*\n"]
+        for g in groups:
+            lines.append(f"{g.get('Name') or '(sem nome)'}\n`{g.get('JID')}`")
+        lines.append("\nCopie o código do grupo para WHATSAPP_GROUP_ID no .env.")
+        await wa_send_text(phone, "\n".join(lines))
+    except Exception as e:
+        await wa_send_text(phone, f"❌ Erro ao listar grupos: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -708,36 +863,17 @@ async def _send_sector_stocks(phone: str, sector_name: str) -> None:
 
 
 async def _send_summary(phone: str) -> None:
-    from main import _fetch_gurufocus_body, _parse_stock_news
-    from services.claude_service import translate_news_items
+    from main import _get_translated_news  # lazy import avoids circular dep at module load
 
     await wa_send_text(phone, "⏳ Buscando resumo do dia...")
     try:
-        subject, body = await asyncio.to_thread(_fetch_gurufocus_body)
-        news = _parse_stock_news(body)
-        news = await translate_news_items(news)
-
-        if "First Look" in subject:
-            header = "*🌅 FIRST LOOK — Resumo da Manhã*"
-        elif "Market Today" in subject:
-            header = "*🌙 MARKET TODAY — Resumo do Dia*"
-        else:
-            header = "*📰 RESUMO DO DIA*"
+        subject, news = await _get_translated_news("")
 
         if not news:
             await wa_send_text(phone, "📰 Sem notícias disponíveis no momento.")
         else:
-            items = [f"{i}. {item}" for i, item in enumerate(news, 1)]
-            chunk_lines: list[str] = []
-            for item in items:
-                candidate = header + "\n\n" + "\n\n".join(chunk_lines + [item])
-                if len(candidate) > 4000 and chunk_lines:
-                    await wa_send_text(phone, header + "\n\n" + "\n\n".join(chunk_lines))
-                    chunk_lines = [item]
-                else:
-                    chunk_lines.append(item)
-            if chunk_lines:
-                await wa_send_text(phone, header + "\n\n" + "\n\n".join(chunk_lines))
+            for chunk in _wa_news_chunks(_wa_news_header(subject), news):
+                await wa_send_text(phone, chunk)
 
         await _send_main_menu(phone)
 
@@ -750,12 +886,22 @@ async def _send_summary(phone: str) -> None:
 # Main message dispatcher
 # ---------------------------------------------------------------------------
 
-async def process_wa_message(phone: str, text: str) -> None:
-    """Entry point for incoming WhatsApp messages.
+async def process_wa_message(phone: str, text: str, jid: str = "") -> None:
+    """Entry point for incoming WhatsApp messages (conversa individual).
 
-    phone: bare phone number (digits only, no @c.us or +)
+    phone: only digits of the sender
     text:  message body text
+    jid:   chat JID to reply to (opaque value from the uazapi payload)
     """
+    if jid:
+        _set_state(phone, jid=jid)
+    try:
+        await _process_wa_message(phone, text)
+    except Exception as e:
+        print(f"[whatsapp] Erro ao processar mensagem de {phone}: {e}", flush=True)
+
+
+async def _process_wa_message(phone: str, text: str) -> None:
     # Admin commands bypass the access check
     if await _wa_handle_admin(phone, text):
         return
