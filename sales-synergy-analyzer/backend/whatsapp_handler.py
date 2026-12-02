@@ -494,6 +494,49 @@ def _truncate(text: str, max_len: int = 4000) -> str:
 # WhatsApp analysis formatter
 # ---------------------------------------------------------------------------
 
+def _format_earnings_wa(earnings: list) -> str:
+    if not earnings:
+        return ""
+    from main import _fmt_rev  # lazy import avoids circular dep at module load
+
+    has_rev = any(e.get("rev_actual") is not None for e in earnings)
+    parts = ["", "*📊 RESULTADOS TRIMESTRAIS*"]
+    for e in earnings:
+        lpa_act = e.get("lpa_actual")
+        if lpa_act is None:
+            continue
+
+        lpa_est = e.get("lpa_estimate")
+        lpa_surp = e.get("lpa_surprise_pct")
+        lpa_beat = e.get("lpa_beat")
+        lpa_icon = "✅" if lpa_beat is True else ("❌" if lpa_beat is False else "➖")
+        lpa_proj_s = f"  proj ${lpa_est:.2f}" if lpa_est is not None else ""
+        lpa_surp_s = ""
+        if lpa_surp is not None:
+            sign = "+" if lpa_surp >= 0 else ""
+            lpa_surp_s = f"  {sign}{lpa_surp:.1f}%"
+        block = f"LPA {lpa_icon}  ${lpa_act:.2f}{lpa_proj_s}{lpa_surp_s}"
+
+        if has_rev:
+            rev_act = e.get("rev_actual")
+            rev_est = e.get("rev_estimate")
+            rev_surp = e.get("rev_surprise_pct")
+            rev_beat = e.get("rev_beat")
+            rev_icon = "✅" if rev_beat is True else ("❌" if rev_beat is False else "➖")
+            rev_proj_s = f"  proj {_fmt_rev(rev_est)}" if rev_est is not None else ""
+            rev_surp_s = ""
+            if rev_surp is not None:
+                sign = "+" if rev_surp >= 0 else ""
+                rev_surp_s = f"  {sign}{rev_surp:.1f}%"
+            if rev_act is not None:
+                block += f"\nRec {rev_icon}  {_fmt_rev(rev_act)}{rev_proj_s}{rev_surp_s}"
+
+        parts.append("")
+        parts.append(f"*{e.get('date', '')}*")
+        parts.append(f"```{block}```")
+    return "\n".join(parts)
+
+
 def format_wa_analysis(
     ticker: str,
     company_name: str,
@@ -501,6 +544,7 @@ def format_wa_analysis(
     price_data: dict,
     snowflake: dict,
     analysts: dict,
+    earnings: Optional[list] = None,
 ) -> str:
     price = price_data.get("current")
     change = price_data.get("change")
@@ -576,6 +620,10 @@ def format_wa_analysis(
             else:
                 n_str = ""
             lines.append(f"📌 Recomendação: {rec_label}{n_str}")
+
+    section = _format_earnings_wa(earnings) if earnings else ""
+    if section:
+        lines.append(section)
 
     return "\n".join(lines)
 
@@ -679,7 +727,14 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
             await _send_main_menu(phone)
             return
 
-        text = format_wa_analysis(ticker, company_name, sector, price_data, snowflake_result, analysts)
+        try:
+            from main import _fetch_earnings_history  # lazy import avoids circular dep at module load
+            earnings = await asyncio.to_thread(_fetch_earnings_history, stock)
+        except Exception as e:
+            print(f"[whatsapp] Erro ao buscar resultados trimestrais de {ticker}: {e}", flush=True)
+            earnings = []
+
+        text = format_wa_analysis(ticker, company_name, sector, price_data, snowflake_result, analysts, earnings)
         await wa_send_text(phone, _truncate(text))
         await _send_main_menu(phone)
 
