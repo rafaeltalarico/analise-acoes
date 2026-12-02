@@ -302,7 +302,7 @@ def _target(phone: str) -> str:
 
 
 async def wa_send_text(phone: str, text: str) -> None:
-    await _uaz_post("/send/text", {"number": _target(phone), "text": text[:4096]})
+    await _uaz_post("/send/text", {"number": _target(phone), "text": text[:4096], "linkPreview": False})
 
 
 def _jid_digits(jid: str) -> str:
