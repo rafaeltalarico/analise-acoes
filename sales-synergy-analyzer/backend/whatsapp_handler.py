@@ -697,7 +697,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                     phone,
                     f"❌ *Ticker '{ticker}' não encontrado.*\n\n"
                     f"Verifique se o símbolo está correto.\n"
-                    f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
+                    f"_Exemplos: AAPL, GOOGL, MSFT_",
                 )
                 await _send_after_analysis(phone)
                 return
@@ -722,7 +722,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
                 phone,
                 f"❌ *Não foi possível buscar dados para '{ticker}'.*\n\n"
                 f"Verifique o símbolo ou tente novamente.\n"
-                f"_Exemplos: AAPL, MSFT, KLAC, NVDA_",
+                f"_Exemplos: AAPL, GOOGL, MSFT_",
             )
             await _send_after_analysis(phone)
             return
@@ -749,7 +749,7 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
 
 _ASK_TICKER_TEXT = (
     "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n"
-    "_Exemplos: AAPL, MSFT, NVDA, KLAC_\n\nOu envie *menu* para voltar."
+    "_Exemplos: AAPL, GOOGL, MSFT_\n\nOu digite *0* para voltar."
 )
 _LIST_LABELS = {"gainers_list": "Maiores Altas", "losers_list": "Maiores Baixas"}
 
@@ -788,11 +788,11 @@ async def _send_main_menu(phone: str, intro: str = "") -> None:
     _set_state(phone, state="main_menu", analysis_source="", options=[], sector="")
     text = intro + (
         "📊 *Radar de Ativos*\n\n"
-        "1. 📈 Maiores Altas\n"
-        "2. 📉 Maiores Baixas\n"
-        "3. 🏢 Buscar por Setor\n"
-        "4. 📰 Resumo do Dia\n"
-        "5. 🔍 Analisar Ação\n\n"
+        "1. 🔍 Analisar Ação\n"
+        "2. 🏢 Buscar por Setor\n"
+        "3. 📈 Maiores Altas\n"
+        "4. 📉 Maiores Baixas\n"
+        "5. 📰 Resumo do Dia\n\n"
         "Responda com o número da opção."
     )
     await wa_send_text(phone, text)
@@ -1047,15 +1047,15 @@ async def _process_wa_message(phone: str, text: str) -> None:
     text_stripped = text.strip()
     text_lower = text_stripped.lower()
 
-    # "0", "menu" or similar always go back to main menu (except when waiting for ticker)
-    if current_state != "awaiting_ticker" and text_lower in ("0", "menu", "inicio", "início", "voltar"):
+    # "0", "menu" or similar always go back to main menu
+    if text_lower in ("0", "menu", "inicio", "início", "voltar"):
         await _send_main_menu(phone)
         return
 
     if current_state == "awaiting_ticker":
         ticker = text_stripped.upper()
         if not ticker or len(ticker) > 10 or not re.match(r"^[A-Z0-9.\-]+$", ticker):
-            await wa_send_text(phone, "⚠️ Digite um ticker válido (ex: AAPL, MSFT, NVDA) ou envie *menu* para voltar.")
+            await wa_send_text(phone, "⚠️ Digite um ticker válido (ex: AAPL, GOOGL, MSFT) ou digite *0* para voltar.")
             return
         _set_state(phone, state="idle", list_state="")
         await _do_wa_analysis(phone, ticker)
@@ -1076,16 +1076,16 @@ async def _process_wa_message(phone: str, text: str) -> None:
 
     if current_state == "main_menu":
         if text_stripped == "1":
-            await _send_gainers(phone)
-        elif text_stripped == "2":
-            await _send_losers(phone)
-        elif text_stripped == "3":
-            await _send_sectors_menu(phone)
-        elif text_stripped == "4":
-            await _send_summary(phone)
-        elif text_stripped == "5":
             _set_state(phone, state="awaiting_ticker", analysis_source="")
             await wa_send_text(phone, _ASK_TICKER_TEXT)
+        elif text_stripped == "2":
+            await _send_sectors_menu(phone)
+        elif text_stripped == "3":
+            await _send_gainers(phone)
+        elif text_stripped == "4":
+            await _send_losers(phone)
+        elif text_stripped == "5":
+            await _send_summary(phone)
         else:
             await wa_send_text(phone, "⚠️ Opção inválida. Responda com um número de 1 a 5.")
             await _send_main_menu(phone)
