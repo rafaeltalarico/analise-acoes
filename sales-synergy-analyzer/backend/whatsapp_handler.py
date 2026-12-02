@@ -808,7 +808,9 @@ async def _send_gainers(phone: str) -> None:
             chg_str = f"+{chg:.2f}%" if chg is not None else ""
             lines.append(f"{i}. *{r['ticker']}*  ${r['price']:.2f}  {chg_str}")
         lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
-        await wa_send_text(phone, "\n".join(lines))
+        menu_text = "\n".join(lines)
+        _set_state(phone, menu_text=menu_text)
+        await wa_send_text(phone, menu_text)
 
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores altas: {e}")
@@ -853,7 +855,9 @@ async def _send_losers(phone: str) -> None:
             chg_str = f"{chg:.2f}%" if chg is not None else ""
             lines.append(f"{i}. *{r['ticker']}*  ${r['price']:.2f}  {chg_str}")
         lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
-        await wa_send_text(phone, "\n".join(lines))
+        menu_text = "\n".join(lines)
+        _set_state(phone, menu_text=menu_text)
+        await wa_send_text(phone, menu_text)
 
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar maiores baixas: {e}")
@@ -916,7 +920,9 @@ async def _send_sector_stocks(phone: str, sector_name: str) -> None:
                 desc = ""
             lines.append(f"{i}. *{r['ticker']}*  {desc}")
         lines.append("\n0. 🏠 Menu Principal\n\nResponda com o número para analisar.")
-        await wa_send_text(phone, "\n".join(lines))
+        menu_text = "\n".join(lines)
+        _set_state(phone, menu_text=menu_text)
+        await wa_send_text(phone, menu_text)
 
     except Exception as e:
         await wa_send_text(phone, f"❌ Erro ao buscar setor: {e}")
@@ -960,6 +966,20 @@ async def process_wa_message(phone: str, text: str, jid: str = "") -> None:
         await _process_wa_message(phone, text)
     except Exception as e:
         print(f"[whatsapp] Erro ao processar mensagem de {phone}: {e}", flush=True)
+
+
+def _choice(text: str, total: int) -> Optional[int]:
+    """Índice (base 0) se o texto for um número de 1 a total; senão None."""
+    if re.fullmatch(r"[0-9]{1,3}", text) and 1 <= int(text) <= total:
+        return int(text) - 1
+    return None
+
+
+async def _warn_invalid(phone: str, total: int) -> None:
+    await wa_send_text(
+        phone,
+        f"⚠️ Opção inválida. Responda com um número de 1 a {total} ou envie *0* para o menu principal.",
+    )
 
 
 async def _process_wa_message(phone: str, text: str) -> None:
@@ -1013,42 +1033,30 @@ async def _process_wa_message(phone: str, text: str) -> None:
             _set_state(phone, state="awaiting_ticker", analysis_source="")
             await wa_send_text(phone, "🔍 *Analisar Ação*\n\nDigite o ticker da ação:\n_Exemplos: AAPL, MSFT, NVDA, KLAC_\n\nOu envie *menu* para voltar.")
         else:
+            await wa_send_text(phone, "⚠️ Opção inválida. Responda com um número de 1 a 5.")
             await _send_main_menu(phone)
         return
 
     if current_state == "sectors_menu":
         options = state.get("options", [])
-        if text_stripped.isdigit():
-            idx = int(text_stripped) - 1
-            if 0 <= idx < len(options):
-                await _send_sector_stocks(phone, options[idx])
-                return
+        idx = _choice(text_stripped, len(options))
+        if idx is not None:
+            await _send_sector_stocks(phone, options[idx])
+            return
+        await _warn_invalid(phone, len(options))
         await _send_sectors_menu(phone)
         return
 
-    if current_state in ("gainers_list", "losers_list"):
+    if current_state in ("gainers_list", "losers_list", "sector_stocks"):
         options = state.get("options", [])
-        if text_stripped.isdigit():
-            idx = int(text_stripped) - 1
-            if 0 <= idx < len(options):
-                await _do_wa_analysis(phone, options[idx])
-                return
-        if current_state == "gainers_list":
-            await _send_gainers(phone)
-        else:
-            await _send_losers(phone)
-        return
-
-    if current_state == "sector_stocks":
-        options = state.get("options", [])
-        if text_stripped.isdigit():
-            idx = int(text_stripped) - 1
-            if 0 <= idx < len(options):
-                await _do_wa_analysis(phone, options[idx])
-                return
-        sector = state.get("sector", "")
-        if sector:
-            await _send_sector_stocks(phone, sector)
+        idx = _choice(text_stripped, len(options))
+        if idx is not None:
+            await _do_wa_analysis(phone, options[idx])
+            return
+        await _warn_invalid(phone, len(options))
+        menu_text = state.get("menu_text")
+        if menu_text:
+            await wa_send_text(phone, menu_text)
         else:
             await _send_main_menu(phone)
         return
