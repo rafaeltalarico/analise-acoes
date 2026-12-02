@@ -276,7 +276,10 @@ def _is_local() -> bool:
 
 async def _uaz_post(endpoint: str, payload: dict) -> dict:
     if _is_local():
-        print(f"[whatsapp:LOCAL] {endpoint} -> {payload}", flush=True)
+        if endpoint == "/send/text":
+            print(f"\n[whatsapp:LOCAL] bot -> {payload['number']}\n{payload['text']}\n", flush=True)
+        else:
+            print(f"[whatsapp:LOCAL] {endpoint} -> {payload}", flush=True)
         return {}
     url = f"{_uaz_url()}{endpoint}"
     headers = {"Content-Type": "application/json", "token": _uaz_token()}
@@ -342,7 +345,10 @@ async def wa_configure_webhook() -> None:
     if not hook:
         tg = os.getenv("TELEGRAM_WEBHOOK_URL", "").rstrip("/")
         hook = f"{tg}/webhook/whatsapp" if tg else ""
-    if not (base and token and hook) or _is_local():
+    if _is_local():
+        print("[whatsapp] Modo local (WHATSAPP_ENV=local): respostas aparecem aqui, nada é enviado à uazapi.", flush=True)
+        return
+    if not (base and token and hook):
         print("[whatsapp] uazapi não configurada (UAZAPI_URL/UAZAPI_TOKEN) — WhatsApp desativado.", flush=True)
         return
     try:

@@ -1,17 +1,40 @@
-import sys, httpx
+"""Simula uma mensagem recebida da uazapi no servidor local.
 
-URL = "http://127.0.0.1:8000/webhook/whatsapp"
-PHONE = "5500000000000"  # número fictício
+Uso:  python sim_wa.py "oi"
+      python sim_wa.py "3" --phone 5585999990000
+As respostas do bot aparecem no terminal do servidor (WHATSAPP_ENV=local).
+"""
+import argparse
+import os
+import time
 
-def send(message: dict):
-    payload = {"object": "whatsapp_business_account", "entry": [
-        {"changes": [{"value": {"messages": [{"from": PHONE, **message}]}}]}]}
-    print(httpx.post(URL, json=payload).status_code)
+import httpx
 
-kind, arg = sys.argv[1], " ".join(sys.argv[2:])
-if kind == "text":
-    send({"type": "text", "text": {"body": arg}})
-elif kind == "list":
-    send({"type": "interactive", "interactive": {"type": "list_reply", "list_reply": {"id": arg}}})
-elif kind == "button":
-    send({"type": "interactive", "interactive": {"type": "button_reply", "button_reply": {"id": arg}}})
+ap = argparse.ArgumentParser()
+ap.add_argument("text", nargs="+")
+ap.add_argument("--phone", default="5500000000000")
+ap.add_argument("--url", default="http://127.0.0.1:8000/webhook/whatsapp")
+args = ap.parse_args()
+
+jid = f"{args.phone}@s.whatsapp.net"
+msg_id = f"SIM{int(time.time() * 1000)}"
+payload = {
+    "EventType": "messages",
+    "owner": "5511999999999",
+    "token": os.getenv("UAZAPI_TOKEN", "teste"),
+    "BaseUrl": "http://local",
+    "instanceName": "local",
+    "message": {
+        "id": f"5511999999999:{msg_id}",
+        "messageid": msg_id,
+        "chatid": jid,
+        "sender": jid,
+        "senderName": "Teste local",
+        "fromMe": False,
+        "isGroup": False,
+        "messageType": "Conversation",
+        "text": " ".join(args.text),
+        "messageTimestamp": int(time.time() * 1000),
+    },
+}
+print("HTTP", httpx.post(args.url, json=payload, timeout=30).status_code)
