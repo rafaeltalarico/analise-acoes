@@ -372,7 +372,7 @@ def _wa_group() -> str:
 
 
 def _group_cta() -> str:
-    cta = os.getenv("WHATSAPP_GROUP_CTA", "🤖 Análise completa no Telegram: https://t.me/RadarDeAtivosBot")
+    cta = os.getenv("WHATSAPP_GROUP_CTA", "").strip()
     return f"\n\n{cta}" if cta else ""
 
 
