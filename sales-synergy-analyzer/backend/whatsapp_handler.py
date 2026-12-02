@@ -112,7 +112,7 @@ def _wa_check_access(phone: str) -> tuple[bool, str]:
             user = matched
         else:
             _wa_db_register(phone)
-            return True, f"trial:{_TRIAL_DAYS}"
+            return True, "new"
     now = datetime.now(timezone.utc)
     trial_exp = datetime.fromisoformat(user["trial_expires"])
     if now <= trial_exp:
@@ -747,9 +747,19 @@ async def _do_wa_analysis(phone: str, ticker: str) -> None:
 # Menu builders (numbered text menus)
 # ---------------------------------------------------------------------------
 
-async def _send_main_menu(phone: str) -> None:
+async def _send_welcome(phone: str) -> None:
+    await _send_main_menu(
+        phone,
+        intro=(
+            "👋 *Bem-vindo ao Radar de Ativos!*\n\n"
+            f"Seu período de teste gratuito de *{_TRIAL_DAYS} dias* começou agora.\n\n"
+        ),
+    )
+
+
+async def _send_main_menu(phone: str, intro: str = "") -> None:
     _set_state(phone, state="main_menu", analysis_source="", options=[], sector="")
-    text = (
+    text = intro + (
         "📊 *Radar de Ativos*\n\n"
         "1. 📈 Maiores Altas\n"
         "2. 📉 Maiores Baixas\n"
@@ -999,6 +1009,10 @@ async def _process_wa_message(phone: str, text: str) -> None:
             f"Chave: `{pix_key}`\n\n"
             f"Após o pagamento, envie o comprovante para liberação.",
         )
+        return
+
+    if status == "new":
+        await _send_welcome(phone)
         return
 
     state = _get_state(phone)
