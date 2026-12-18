@@ -5,6 +5,7 @@ import asyncio
 import os
 import re
 import sqlite3
+import unicodedata
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Optional
@@ -71,6 +72,12 @@ def wa_db_init() -> None:
             first_seen           TEXT NOT NULL,
             trial_expires        TEXT NOT NULL,
             subscription_expires TEXT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE IF NOT EXISTS wa_silenced (
+            phone TEXT PRIMARY KEY,
+            until TEXT NOT NULL
         )
     """)
     con.commit()
@@ -208,6 +215,85 @@ def _wa_phones_match(phone: str, owner: str) -> bool:
     return False
 
 
+# ---------------------------------------------------------------------------
+# Campanha: mensagens com palavras-chave são atendidas por humano, não pelo bot
+# ---------------------------------------------------------------------------
+
+_DEFAULT_SILENCE_KEYWORDS = "criterios,travei,cambio,dividendos,plano"
+_DEFAULT_SILENCE_DAYS = 7
+
+
+def _norm(text: str) -> str:
+    """Minúsculas e sem acentos (CRITÉRIOS -> criterios)."""
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).lower()
+
+
+def _silence_keywords() -> list[str]:
+    raw = os.getenv("WHATSAPP_SILENCE_KEYWORDS", _DEFAULT_SILENCE_KEYWORDS)
+    return [k for k in (_norm(x).strip() for x in raw.split(",")) if k]
+
+
+def _silence_days() -> int:
+    try:
+        return max(1, int(os.getenv("WHATSAPP_SILENCE_DAYS", _DEFAULT_SILENCE_DAYS)))
+    except ValueError:
+        return _DEFAULT_SILENCE_DAYS
+
+
+def _is_campaign_message(text: str) -> bool:
+    normalized = _norm(text)
+    return any(k in normalized for k in _silence_keywords())
+
+
+def _wa_silence(phone: str, days: int) -> None:
+    until = datetime.now(timezone.utc) + timedelta(days=days)
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        con.execute("INSERT OR REPLACE INTO wa_silenced (phone, until) VALUES (?, ?)", (phone, until.isoformat()))
+        con.commit()
+        con.close()
+    except Exception as e:
+        print(f"[whatsapp] Erro ao silenciar contato: {e}", flush=True)
+
+
+def _wa_is_silenced(phone: str) -> bool:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        rows = con.execute("SELECT phone, until FROM wa_silenced").fetchall()
+        con.close()
+    except Exception:
+        return False
+    now = datetime.now(timezone.utc)
+    return any(
+        datetime.fromisoformat(until) > now and _wa_phones_match(phone, silenced)
+        for silenced, until in rows
+    )
+
+
+def _wa_unsilence(phone: str) -> int:
+    try:
+        con = sqlite3.connect(_DB_FILE)
+        rows = con.execute("SELECT phone FROM wa_silenced").fetchall()
+        targets = [r[0] for r in rows if _wa_phones_match(phone, r[0])]
+        for target in targets:
+            con.execute("DELETE FROM wa_silenced WHERE phone = ?", (target,))
+        con.commit()
+        con.close()
+        return len(targets)
+    except Exception:
+        return 0
+
+
+def _wa_is_known_user(phone: str) -> bool:
+    return any(_wa_phones_match(phone, u["phone"]) for u in _wa_db_list_users())
+
+
+def _wa_is_owner(phone: str) -> bool:
+    owner = os.getenv("WHATSAPP_OWNER_PHONE", "")
+    return bool(owner) and _wa_phones_match(phone, owner)
+
+
 async def _wa_handle_admin(phone: str, text: str) -> bool:
     owner = os.getenv("WHATSAPP_OWNER_PHONE", "")
     if not owner or not _wa_phones_match(phone, owner):
@@ -237,6 +323,13 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
         return True
     if cmd in ("/grupos", "grupos"):
         await _wa_list_groups(phone)
+        return True
+    if cmd.startswith("/reativar ") or cmd.startswith("reativar "):
+        parts = text.strip().split()
+        if len(parts) >= 2:
+            target = re.sub(r"\D", "", parts[1])
+            n = _wa_unsilence(target) if target else 0
+            await wa_send_text(phone, f"✅ Bot reativado para +{target}." if n else f"Nenhum silêncio ativo para +{target}.")
         return True
     if cmd.startswith("/liberar ") or cmd.startswith("liberar "):
         parts = text.strip().split()
@@ -1022,6 +1115,16 @@ async def _warn_invalid(phone: str, total: int) -> None:
 async def _process_wa_message(phone: str, text: str) -> None:
     # Admin commands bypass the access check
     if await _wa_handle_admin(phone, text):
+        return
+
+    # Campanha: o contato é atendido por humano. O bot não responde, não cadastra e não inicia o teste
+    # (usuários que já usam o bot não são afetados, exceto o dono, para poder testar).
+    if _is_campaign_message(text) and (_wa_is_owner(phone) or not _wa_is_known_user(phone)):
+        days = _silence_days()
+        _wa_silence(phone, days)
+        print(f"[whatsapp] Mensagem de campanha (contato final {phone[-4:]}): bot em silêncio por {days} dia(s).", flush=True)
+        return
+    if _wa_is_silenced(phone):
         return
 
     allowed, status = _wa_check_access(phone)

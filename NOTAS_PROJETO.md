@@ -38,12 +38,13 @@ Cada branch tem um `docker-compose.yml` diferente. Trocar de branch no servidor 
 - Opção inexistente: aviso "Opção inválida" e o menu atual de novo.
 - Depois de uma análise: `1` volta à lista de onde veio (setor, altas ou baixas; ou "Analisar outra ação" se o ticker foi digitado) e `0` vai ao menu principal.
 - Comandos do dono no WhatsApp: `/stats`, `/usuarios`, `/relatorio`, `/liberar NUMERO DIAS`, `/grupos` (lista os grupos com o código `@g.us`).
+- **Campanha da Meta (atendimento humano):** mensagem com `CRITÉRIOS`, `TRAVEI`, `CÂMBIO`, `DIVIDENDOS` ou `PLANO` (em qualquer parte do texto, com ou sem acento, maiúscula ou minúscula) **não é respondida pelo bot**, e o contato fica em silêncio por 7 dias, para o bot não interromper a conversa com respostas como "ok" ou "sim". O contato não é cadastrado e não inicia o teste de 7 dias. Quem já usa o bot não é afetado, exceto o dono (para poder testar). Comando do dono para reativar o bot para um contato: `/reativar NUMERO`. Opcional no `.env`: `WHATSAPP_SILENCE_KEYWORDS` (lista separada por vírgula, sem acento) e `WHATSAPP_SILENCE_DAYS`.
 - **WhatsApp, grupo:** recebe as postagens agendadas, sem rodapé e sem prévia de link. Horários de Brasília: 10h30 (First Look + altas e baixas), 12h00 (altas e baixas), 20h30 (Market Today + altas e baixas). Não posta em fins de semana nem feriados nacionais. O grupo não responde a comandos escritos nele.
 - A tradução das notícias é feita uma vez e usada pelo canal do Telegram e pelo grupo do WhatsApp.
 
 ## Variáveis do `.env` do servidor (só os nomes; nunca colar valores no chat)
 
-`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_URL`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_CHANNEL_ID`, `OWNER_CHAT_ID`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ALPHA_VANTAGE_API_KEY`, `ANTHROPIC_API_KEY`, `PIX_KEY`, `MONTHLY_PRICE`, `UAZAPI_URL` (`https://radardeativos.uazapi.com`), `UAZAPI_TOKEN` (token da **instância**), `UAZAPI_ADMIN_TOKEN` (administrador, só para consultas), `WHATSAPP_OWNER_PHONE`, `WHATSAPP_GROUP_ID`.
+`TELEGRAM_BOT_TOKEN`, `TELEGRAM_WEBHOOK_URL`, `TELEGRAM_WEBHOOK_SECRET`, `TELEGRAM_CHANNEL_ID`, `OWNER_CHAT_ID`, `GMAIL_USER`, `GMAIL_APP_PASSWORD`, `ALPHA_VANTAGE_API_KEY`, `ANTHROPIC_API_KEY`, `PIX_KEY`, `MONTHLY_PRICE`, `UAZAPI_URL` (`https://radardeativos.uazapi.com`), `UAZAPI_TOKEN` (token da **instância**), `UAZAPI_ADMIN_TOKEN` (administrador, só para consultas), `WHATSAPP_OWNER_PHONE`, `WHATSAPP_GROUP_ID`; opcionais: `WHATSAPP_SILENCE_KEYWORDS`, `WHATSAPP_SILENCE_DAYS`, `WHATSAPP_GROUP_CTA`.
 
 - Não existir `WHATSAPP_ENV=local` no servidor: esse valor desliga os envios de verdade (só mostra no log).
 - Restos da época da Meta (`WHATSAPP_ACCESS_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_TEST_*`) não são mais usados e podem ser apagados.
