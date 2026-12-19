@@ -219,7 +219,7 @@ def _wa_phones_match(phone: str, owner: str) -> bool:
 # Campanha: mensagens com palavras-chave são atendidas por humano, não pelo bot
 # ---------------------------------------------------------------------------
 
-_DEFAULT_SILENCE_KEYWORDS = "criterios,travei,cambio,dividendos,plano"
+_DEFAULT_SILENCE_KEYWORDS = "criterios,travei,cambio,dividendos,plano,mais informacoes sobre isso"
 _DEFAULT_SILENCE_DAYS = 7
 
 
@@ -323,6 +323,15 @@ async def _wa_handle_admin(phone: str, text: str) -> bool:
         return True
     if cmd in ("/grupos", "grupos"):
         await _wa_list_groups(phone)
+        return True
+    if cmd.startswith("/silenciar ") or cmd.startswith("silenciar "):
+        parts = text.strip().split()
+        if len(parts) >= 2:
+            target = re.sub(r"\D", "", parts[1])
+            days = int(parts[2]) if len(parts) >= 3 and parts[2].isdigit() else _silence_days()
+            if target:
+                _wa_silence(target, days)
+                await wa_send_text(phone, f"🔇 Bot em silêncio para +{target} por {days} dia(s). Para voltar: /reativar {target}")
         return True
     if cmd.startswith("/reativar ") or cmd.startswith("reativar "):
         parts = text.strip().split()
